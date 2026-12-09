@@ -1,0 +1,10 @@
+[
+  {
+    "id": "post_001",
+    "type": "photo",
+    "image_url": "https://synaxcode.com/assets/synax_promo.png",
+    "caption": "SYNAX AI 2.0 ile tanışın: 140+ dil, görsel analiz ve VS Code sınıfı yapay zeka deneyimi. #SYNAX #YapayZeka #AI",
+    "scheduled_at": "2026-01-01T09:00:00Z",
+    "status": "pending"
+  }
+]
