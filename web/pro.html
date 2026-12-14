@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SYNAX Social Studio — Çoklu Kanal Sosyal Medya Yönetim Merkezi</title>
+  <link rel="stylesheet" href="/static/pro.css" />
+</head>
+<body>
+  <nav class="suite-bar">
+    <a class="suite-brand" href="https://synaxcode.com">⚡ SYNAXCODE Suite</a>
+    <div class="suite-links">
+      <a href="https://synaxcode.com">Ana Portal</a>
+      <a href="https://chat.synaxcode.com">Chat 2.0</a>
+      <a href="https://code.synaxcode.com">Web IDE</a>
+      <a href="https://social.synaxcode.com" class="active">Social Studio</a>
+      <a href="https://synaxcode.com/benchmarks.html">Benchmarks</a>
+      <a href="https://synaxcode.com/legal.html">Lisans &amp; KVKK</a>
+    </div>
+  </nav>
+
+  <!-- Auth Gate -->
+  <div id="authGate" class="auth-wrap">
+    <div class="auth-card">
+      <div class="pill info" style="margin-bottom:10px;">SYNAX Social Studio · Pro</div>
+      <h1>🔐 Yönetici Oturumu</h1>
+      <p>Instagram, Facebook, TikTok, YouTube, X ve LinkedIn hesaplarınızı tek merkezden güvenle yönetin. Tüm OAuth anahtarları sunucuda AEAD-256 ile şifrelenir.</p>
+      <div class="field">
+        <label for="keyInput">Erişim Anahtarı (access.key)</label>
+        <input id="keyInput" type="password" placeholder="SYNAX Social Studio erişim anahtarını yapıştırın" autocomplete="current-password" />
+      </div>
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <button class="btn-primary" id="loginBtn" onclick="doLogin()">Giriş Yap</button>
+        <span id="authMsg" class="muted"></span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main Studio Shell -->
+  <div id="appShell" class="app-shell hidden">
+    <aside class="sidebar">
+      <div class="sidebar-title">
+        <strong>SYNAX Social Studio</strong>
+        <span>Bağımsız Çoklu Kanal Yönetimi</span>
+      </div>
+      <button class="nav-btn active" data-tab="overview" onclick="switchTab('overview')">📊 Genel Bakış</button>
+      <button class="nav-btn" data-tab="connections" onclick="switchTab('connections')">🔌 Hesap Bağlantıları <span class="nav-badge" id="badgeConnected">0</span></button>
+      <button class="nav-btn" data-tab="composer" onclick="switchTab('composer')">✍️ İçerik Stüdyosu</button>
+      <button class="nav-btn" data-tab="queue" onclick="switchTab('queue')">📅 Takvim &amp; Kuyruk <span class="nav-badge" id="badgeQueue">0</span></button>
+      <button class="nav-btn" data-tab="media" onclick="switchTab('media')">🖼️ Medya Kütüphanesi <span class="nav-badge" id="badgeMedia">0</span></button>
+      <button class="nav-btn" data-tab="analytics" onclick="switchTab('analytics')">📈 Analitik &amp; Denetim</button>
+
+      <div class="sidebar-footer">
+        <div class="pill ok" style="justify-content:center;">✓ AEAD Şifreli Kasa Aktif</div>
+        <button class="btn-sec btn-sm" onclick="refreshAll()">🔄 Verileri Yenile</button>
+        <button class="btn-danger btn-sm" onclick="doLogout()">Çıkış Yap</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <!-- TAB: OVERVIEW -->
+      <section id="tab-overview" class="tab-panel">
+        <div class="page-head">
+          <div>
+            <h1>Genel Bakış</h1>
+            <div class="muted">Buffer / Metricool bağımsız kendi yayın motorunuz · Resmi OAuth 2.0 &amp; Fencing-Token Kuyruk</div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn-sec" onclick="switchTab('connections')">🔌 Hesap Bağla</button>
+            <button class="btn-primary" onclick="switchTab('composer')">+ Yeni Gönderi Oluştur</button>
+          </div>
+        </div>
+
+        <div class="kpi-grid" id="kpiGrid"></div>
+
+        <div class="card">
+          <h2>
+            <span>Bağlı Sosyal Medya Kanalları</span>
+            <button class="btn-sec btn-sm" onclick="switchTab('connections')">Tüm Kanalları Yönet →</button>
+          </h2>
+          <div id="overviewChannels" class="muted">Yükleniyor…</div>
+        </div>
+
+        <div class="card">
+          <h2>
+            <span>Yaklaşan &amp; Onay Bekleyen Gönderiler</span>
+            <button class="btn-sec btn-sm" onclick="switchTab('queue')">Takvime Git →</button>
+          </h2>
+          <div id="overviewUpcoming" class="muted">Yükleniyor…</div>
+        </div>
+      </section>
+
+      <!-- TAB: CONNECTIONS HUB -->
+      <section id="tab-connections" class="tab-panel hidden">
+        <div class="page-head">
+          <div>
+            <h1>🔌 Hesap &amp; Kanal Bağlantıları</h1>
+            <div class="muted">Instagram, Facebook, TikTok, YouTube, X ve LinkedIn hesaplarınızı resmi OAuth 2.0 veya şifreli geliştirici tokenı ile doğrudan aktive edin.</div>
+          </div>
+          <button class="btn-sec" onclick="refreshAll()">🔄 Durumu Kontrol Et</button>
+        </div>
+        <div id="platformGrid" class="platform-grid"></div>
+      </section>
+
+      <!-- TAB: COMPOSER -->
+      <section id="tab-composer" class="tab-panel hidden">
+        <div class="page-head">
+          <div>
+            <h1>✍️ İçerik Stüdyosu</h1>
+            <div class="muted">Gönderi oluşturun, görsel yükleyin, canlı önizleme yapın ve tek tıkla onaylı kuyruğa zamanlayın.</div>
+          </div>
+        </div>
+
+        <div class="composer-grid">
+          <div class="card">
+            <h2>Gönderi Editörü</h2>
+            <div class="form-row">
+              <div class="field">
+                <label for="compAccount">Hedef Sosyal Hesap</label>
+                <select id="compAccount" onchange="syncComposerPreview()"></select>
+              </div>
+              <div class="field">
+                <label for="compKind">İçerik Türü</label>
+                <select id="compKind" onchange="syncComposerPreview()">
+                  <option value="photo">Fotoğraf</option>
+                  <option value="carousel">Carousel (Çoklu Görsel)</option>
+                  <option value="reel">Reels / Kısa Video</option>
+                  <option value="story">Hikaye (Story)</option>
+                  <option value="video">Video</option>
+                  <option value="short">YouTube Shorts</option>
+                  <option value="text">Metin Gönderisi</option>
+                  <option value="thread">Flood / Thread</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="compTitle">İç Başlık (Takvimde görünür)</label>
+              <input id="compTitle" type="text" placeholder="Örn: Acil Yandal — Nöbetçi Hekim Klinik İpucu #14" />
+            </div>
+
+            <div class="field">
+              <label for="compCaption">Açıklama / Gönderi Metni <span id="charCount" class="muted" style="float:right;">0 karakter</span></label>
+              <textarea id="compCaption" placeholder="Gönderi metninizi buraya yazın..." oninput="syncComposerPreview()"></textarea>
+            </div>
+
+            <div class="field">
+              <label>Medya Ekle (JPEG / PNG / WEBP — otomatik Instagram JPEG dönüştürme &amp; SHA-256 doğrulama)</label>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                <input id="compFile" type="file" accept="image/jpeg,image/png,image/webp" onchange="uploadFromComposer(this)" style="flex:1;" />
+                <select id="compMediaSelect" onchange="syncComposerPreview()" style="flex:1;">
+                  <option value="">— Yüklü medyadan seç (opsiyonel) —</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="form-row">
+              <div class="field">
+                <label for="compDate">Yayın Tarihi &amp; Saati (Türkiye · UTC+3)</label>
+                <input id="compDate" type="datetime-local" />
+              </div>
+              <div class="field">
+                <label for="compNote">Klinik / Editör Notu (opsiyonel)</label>
+                <input id="compNote" type="text" placeholder="Örn: Bilimsel kaynak doğrulandı" />
+              </div>
+            </div>
+
+            <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px;">
+              <button class="btn-sec" onclick="submitPost(false)">💾 Taslak Olarak Kaydet</button>
+              <button class="btn-primary" onclick="submitPost(true)">✅ Onayla &amp; Kuyruğa Zamanla</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>Canlı Önizleme</h2>
+            <div class="phone-preview">
+              <div class="phone-head">
+                <div class="phone-avatar" id="prevAvatar">IG</div>
+                <div>
+                  <strong id="prevHandle" style="font-size:13px;display:block;">@hesap</strong>
+                  <span id="prevMeta" class="muted" style="font-size:11px;">instagram · photo</span>
+                </div>
+              </div>
+              <div class="phone-media" id="prevMedia">Görsel seçilmedi</div>
+              <div class="phone-caption" id="prevCaption">Gönderi metniniz burada canlı olarak önizlenir…</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: QUEUE & CALENDAR -->
+      <section id="tab-queue" class="tab-panel hidden">
+        <div class="page-head">
+          <div>
+            <h1>📅 Yayın Takvimi &amp; Onay Kuyruğu</h1>
+            <div class="muted">Her gönderi SHA-256 içerik kilidiyle onaylanır; metin değişirse onay otomatik düşer ve yanlış gönderim engellenir.</div>
+          </div>
+          <button class="btn-primary" onclick="switchTab('composer')">+ Yeni Gönderi</button>
+        </div>
+
+        <div class="filter-bar" id="queueFilters"></div>
+        <div id="queueList"></div>
+      </section>
+
+      <!-- TAB: MEDIA VAULT -->
+      <section id="tab-media" class="tab-panel hidden">
+        <div class="page-head">
+          <div>
+            <h1>🖼️ Medya Kütüphanesi</h1>
+            <div class="muted">Özel imzalı HTTPS URL'lerle korunan medya kasanız — yalnızca zamanı gelen yayında platforma kısa süreli açılır.</div>
+          </div>
+          <label class="btn btn-primary" style="cursor:pointer;">
+            + Görsel Yükle
+            <input type="file" accept="image/jpeg,image/png,image/webp" style="display:none;" onchange="uploadToVault(this)" />
+          </label>
+        </div>
+        <div id="mediaGrid" class="media-grid"></div>
+      </section>
+
+      <!-- TAB: ANALYTICS & AUDIT -->
+      <section id="tab-analytics" class="tab-panel hidden">
+        <div class="page-head">
+          <div>
+            <h1>📈 Analitik &amp; Güvenlik Denetim Kaydı</h1>
+            <div class="muted">Kanal bazlı durum özeti, gönderim sonuçları ve değiştirilemez denetim günlüğü (audit log).</div>
+          </div>
+        </div>
+        <div id="analyticsSummary" class="kpi-grid"></div>
+        <div class="card">
+          <h2>Son Güvenlik &amp; İşlem Kayıtları</h2>
+          <div id="auditList" class="muted">Yükleniyor…</div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- MODAL: OAuth App Credentials -->
+  <div id="oauthConfigModal" class="modal-backdrop">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="cfgModalTitle">⚙️ OAuth Uygulama Ayarları</h3>
+        <button class="btn-sec btn-sm" onclick="closeModal('oauthConfigModal')">✕</button>
+      </div>
+      <p class="muted" id="cfgModalDesc" style="margin-top:0;"></p>
+      <div class="field">
+        <label>Callback / Redirect URI (Geliştirici paneline bunu ekleyin)</label>
+        <code class="copyable" id="cfgRedirectUri"></code>
+      </div>
+      <div class="field">
+        <label for="cfgClientId">App ID / Client ID (veya TikTok Client Key)</label>
+        <input id="cfgClientId" type="text" placeholder="Örn: 123456789012345" />
+      </div>
+      <div class="field">
+        <label for="cfgClientSecret">App Secret / Client Secret (Sunucuda AEAD-256 şifrelenir)</label>
+        <input id="cfgClientSecret" type="password" placeholder="Yeni secret girin (değiştirmek istemiyorsanız boş bırakın)" />
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:14px;">
+        <a id="cfgDevPortal" href="#" target="_blank" rel="noopener" class="btn btn-sec btn-sm">↗ Geliştirici Portalını Aç</a>
+        <div style="display:flex;gap:8px;">
+          <button class="btn-sec" onclick="closeModal('oauthConfigModal')">Vazgeç</button>
+          <button class="btn-primary" onclick="saveOAuthConfig()">Kaydet &amp; Şifrele</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Direct Token / Account Activation -->
+  <div id="tokenModal" class="modal-backdrop">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="tokModalTitle">🔑 Hesabı Token ile Aktive Et</h3>
+        <button class="btn-sec btn-sm" onclick="closeModal('tokenModal')">✕</button>
+      </div>
+      <p class="muted" style="margin-top:0;">Geliştirici portalından aldığınız resmi OAuth erişim anahtarını (Access Token) girerek hesabınızı hemen aktive edebilirsiniz. Anahtar sunucuda AEAD-256 ile şifrelenir ve asla tarayıcıya geri gönderilmez.</p>
+      <div class="form-row">
+        <div class="field">
+          <label for="tokHandle">Kullanıcı Adı (@handle)</label>
+          <input id="tokHandle" type="text" placeholder="Örn: acilyandal" />
+        </div>
+        <div class="field">
+          <label for="tokDisplay">Görünen Ad</label>
+          <input id="tokDisplay" type="text" placeholder="Örn: Acil Yandal" />
+        </div>
+      </div>
+      <div class="field">
+        <label for="tokExtId">Platform Hesap / Sayfa ID (Graph API / Kanal ID)</label>
+        <input id="tokExtId" type="text" placeholder="Örn: 17841400000000000 (opsiyonel)" />
+      </div>
+      <div class="field">
+        <label for="tokAccess">Resmi OAuth Access Token</label>
+        <input id="tokAccess" type="password" placeholder="EAAG... / IGQ... / OAuth token" />
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
+        <button class="btn-sec" onclick="closeModal('tokenModal')">Vazgeç</button>
+        <button class="btn-primary" onclick="submitDirectToken()">✓ Hesabı Bağla ve Aktive Et</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+  <script src="/static/pro.js"></script>
+</body>
+</html>

@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>SYNAX Social Studio</title><link rel="stylesheet" href="/studio.css">
+  <script src="/studio.js" defer></script>
+</head>
+<body>
+  <div id="login" class="gate">
+    <div class="brand">SYNAX <span>Social Studio</span></div>
+    <h1>İçeriklerinizin çalışma masası.</h1>
+    <p>Takviminizi açmak için bu bilgisayarda oluşturulan erişim anahtarını girin.</p>
+    <form id="login-form"><label for="access-key">Yerel erişim anahtarı</label>
+      <input id="access-key" type="password" required autocomplete="off">
+      <button>Çalışma alanını aç</button></form>
+    <p class="hint">Anahtar proje klasöründeki data/access.key dosyasındadır. Sosyal medya şifrenizi girmeyin.</p>
+  </div>
+  <div id="app" hidden>
+    <aside class="sidebar">
+      <div class="brand">SYNAX <span>Social Studio</span></div>
+      <p class="aside-title">Çalışma alanınız</p>
+      <button class="nav selected" id="all-posts">Yayın takvimi</button>
+      <p class="aside-title">Hesaplar</p><div id="channels"></div>
+      <div class="sidebar-bottom"><a href="https://publish.buffer.com" target="_blank" rel="noopener noreferrer">Buffer bağlantılarını aç</a>
+        <button class="quiet" id="export">Takvimi dışa aktar</button><button class="quiet" id="logout">Oturumu kapat</button></div>
+    </aside>
+    <main>
+      <header><div><p class="hint">İstanbul saatiyle içerik planlama</p><h1>Yayın takvimi</h1></div>
+        <button id="new-post">Yeni taslak</button></header>
+      <div class="notice" id="migration-notice"></div>
+      <div class="toolbar"><div class="filters" role="group" aria-label="Gönderi durumu">
+        <button data-filter="all" class="active">Tümü</button><button data-filter="draft">Taslaklar</button>
+        <button data-filter="external">Aktarım bekleyen</button><button data-filter="pending">Onaylanan</button>
+        <button data-filter="review">Kontrol gereken</button></div>
+        <button class="quiet" id="refresh">Yenile</button></div>
+      <div id="calendar" aria-live="polite"></div>
+      <section class="activity"><h2>Son işlemler</h2><div id="events"></div></section>
+    </main>
+    <aside class="inspector" id="inspector"><h2>İçerik ayrıntıları</h2>
+      <p class="hint">Bir gönderiyi seçerek görselleri ve açıklamayı inceleyin. Yeni içerikler önce taslak olarak kaydedilir.</p>
+      <div id="detail"></div>
+    </aside>
+  </div>
+  <dialog id="composer"><form id="compose-form">
+    <div class="dialog-heading"><h2>Yeni taslak</h2><button type="button" class="quiet" id="close-composer">Kapat</button></div>
+    <label for="channel">Hesap</label><select id="channel" required></select>
+    <label for="kind">İçerik türü</label><select id="kind"><option value="photo">Tek görsel</option>
+      <option value="carousel">Kaydırmalı gönderi</option><option value="reel">Reels</option><option value="story">Hikâye</option></select>
+    <label for="caption">Açıklama</label><textarea id="caption" rows="6" maxlength="2200"></textarea>
+    <div id="youtube-fields" hidden>
+      <label for="yt-title">YouTube başlığı</label><input id="yt-title" maxlength="100">
+      <label for="yt-format">Video türü</label><select id="yt-format"><option value="short">Shorts</option><option value="regularVideo">Normal video</option></select>
+      <label for="yt-privacy">Görünürlük</label><select id="yt-privacy"><option value="private">Gizli</option><option value="unlisted">Liste dışı</option><option value="public">Herkese açık</option></select>
+      <label for="yt-kids">Çocuklara özel olarak mı üretildi?</label><select id="yt-kids"><option value="">Seçin</option><option value="false">Hayır</option><option value="true">Evet</option></select>
+      <label for="yt-category">YouTube kategori kimliği</label><input id="yt-category" value="27" inputmode="numeric">
+    </div>
+    <label for="media">Medya adresleri (her satıra bir HTTPS adresi)</label><textarea id="media" rows="4" required></textarea>
+    <label for="scheduled">Planlanan tarih</label><input id="scheduled" type="datetime-local">
+    <p class="hint">Tarih tarayıcınızın saat diliminde girilir. Takvim İstanbul saatini gösterir. Taslak kaydetmek yayını başlatmaz.</p>
+    <button>Taslağı kaydet</button>
+  </form></dialog>
+  <div id="message" role="status" hidden></div>
+</body></html>

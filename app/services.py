@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import secrets
 import time
 import uuid
 from dataclasses import dataclass
@@ -23,6 +25,13 @@ from zoneinfo import ZoneInfo
 
 from app.crypto import decrypt_secret, encrypt_secret, sign_media_token, verify_media_token
 from app.db import Database
+from app.oauth_catalog import (
+    PLATFORMS,
+    build_authorize_url,
+    catalog_public_dict,
+    exchange_oauth_code,
+    generate_pkce_pair,
+)
 from app.providers.meta_instagram import (
     MetaInstagramAdapter,
     ProviderAuthRevoked,
@@ -751,4 +760,313 @@ class SocialStudioApp:
             "accounts": self.list_accounts(actor),
             "publications": [dict(r) for r in pubs],
             "audit_events": [dict(r) for r in audits],
+        }
+
+    # ── multi-platform OAuth hub, media vault & analytics ───────────────────
+    def _resolve_platform_credentials(self, workspace_id: str, platform: str) -> tuple[str, str, str]:
+        spec = PLATFORMS.get(platform)
+        if not spec:
+            raise ValueError(f"Desteklenmeyen platform: {platform}")
+        default_redirect = f"{self.public_base_url}/api/v1/oauth/{platform}/callback"
+        with self.db.connect() as conn:
+            row = conn.execute(
+                "SELECT client_id, client_secret_enc, redirect_uri FROM platform_app_configs WHERE workspace_id=? AND platform=?",
+                (workspace_id, platform),
+            ).fetchone()
+        if row and row["client_id"]:
+            secret = ""
+            if row["client_secret_enc"]:
+                secret = decrypt_secret(row["client_secret_enc"], self.master_key, aad=f"{workspace_id}:platform_app:{platform}")
+            return row["client_id"], secret, (row["redirect_uri"] or default_redirect)
+        env_id = os.environ.get(spec.env_id_key, "").strip()
+        env_secret = os.environ.get(spec.env_secret_key, "").strip()
+        return env_id, env_secret, default_redirect
+
+    def list_platforms_with_status(self, actor: ActorContext) -> list[dict]:
+        accounts = self.list_accounts(actor)
+        with self.db.connect() as conn:
+            cfg_rows = conn.execute(
+                "SELECT platform, client_id, redirect_uri, updated_at FROM platform_app_configs WHERE workspace_id=?",
+                (actor.workspace_id,),
+            ).fetchall()
+        cfg_map = {r["platform"]: dict(r) for r in cfg_rows}
+        out = []
+        for item in catalog_public_dict():
+            pid = item["id"]
+            spec = PLATFORMS[pid]
+            cfg = cfg_map.get(pid)
+            client_id = (cfg["client_id"] if cfg else "") or os.environ.get(spec.env_id_key, "").strip()
+            masked = (client_id[:4] + "…" + client_id[-3:]) if len(client_id) > 8 else ("••••" if client_id else "")
+            p_accs = [a for a in accounts if a["platform"] == pid]
+            connected_count = sum(1 for a in p_accs if a.get("status") == "connected" and a.get("health_status") == "healthy")
+            out.append({
+                **item,
+                "oauth_configured": bool(client_id),
+                "client_id_masked": masked,
+                "redirect_uri": (cfg["redirect_uri"] if cfg and cfg.get("redirect_uri") else f"{self.public_base_url}/api/v1/oauth/{pid}/callback"),
+                "connected_count": connected_count,
+                "accounts": p_accs,
+            })
+        return out
+
+    def save_platform_app_config(
+        self,
+        actor: ActorContext,
+        *,
+        platform: str,
+        client_id: str,
+        client_secret: str,
+        redirect_uri: str = "",
+    ) -> dict:
+        if actor.role not in ("owner", "approver"):
+            raise PermissionError("Platform OAuth ayarları yalnızca sahip yetkisindedir.")
+        if platform not in PLATFORMS:
+            raise ValueError(f"Desteklenmeyen platform: {platform}")
+        cid = client_id.strip()
+        csec = client_secret.strip()
+        if not cid:
+            raise ValueError("Client ID / App ID boş olamaz.")
+        now = time.time()
+        redir = redirect_uri.strip() or f"{self.public_base_url}/api/v1/oauth/{platform}/callback"
+        with self.db.connect() as conn:
+            existing = conn.execute(
+                "SELECT id, client_secret_enc FROM platform_app_configs WHERE workspace_id=? AND platform=?",
+                (actor.workspace_id, platform),
+            ).fetchone()
+            if csec:
+                sec_enc = encrypt_secret(csec, self.master_key, aad=f"{actor.workspace_id}:platform_app:{platform}", key_version="v1")
+            elif existing:
+                sec_enc = existing["client_secret_enc"]
+            else:
+                sec_enc = ""
+            if existing:
+                conn.execute(
+                    "UPDATE platform_app_configs SET client_id=?, client_secret_enc=?, redirect_uri=?, updated_at=? WHERE id=?",
+                    (cid, sec_enc, redir, now, existing["id"]),
+                )
+            else:
+                conn.execute(
+                    """INSERT INTO platform_app_configs
+                       (id,workspace_id,platform,client_id,client_secret_enc,key_version,redirect_uri,updated_at)
+                       VALUES(?,?,?,?,?,?,?,?)""",
+                    (str(uuid.uuid4()), actor.workspace_id, platform, cid, sec_enc, "v1", redir, now),
+                )
+            self._audit(conn, actor.workspace_id, actor.actor_type, actor.user_id, "platform_app_config", platform,
+                        "oauth_app_configured", {"platform": platform, "redirect_uri": redir})
+        return {"platform": platform, "oauth_configured": True, "redirect_uri": redir}
+
+    def connect_platform_account(
+        self,
+        actor: ActorContext,
+        *,
+        platform: str,
+        handle: str,
+        access_token: str,
+        external_account_id: str = "",
+        display_name: str = "",
+        refresh_token: str = "",
+        login_flow: str = "",
+        scopes_granted: str = "",
+        expires_in_sec: int = 5184000,
+        social_account_id: str = "",
+    ) -> dict:
+        if actor.role not in ("owner", "approver"):
+            raise PermissionError("Hesap bağlantısı yalnızca sahip/onaylayıcı yetkisindedir.")
+        spec = PLATFORMS.get(platform)
+        if not spec:
+            raise ValueError(f"Desteklenmeyen platform: {platform}")
+        clean_handle = handle.strip().lstrip("@")
+        if not clean_handle:
+            raise ValueError("Hesap kullanıcı adı (@handle) gereklidir.")
+        token_clean = access_token.strip()
+        if len(token_clean) < 8:
+            raise ValueError("Geçerli bir OAuth erişim anahtarı (access token) gereklidir.")
+        flow = login_flow.strip() or spec.default_login_flow
+        scopes = scopes_granted.strip() or ",".join(spec.default_scopes)
+        now = time.time()
+        with self.db.connect() as conn:
+            acc = None
+            if social_account_id:
+                acc = conn.execute(
+                    "SELECT id FROM social_accounts WHERE id=? AND workspace_id=? AND platform=?",
+                    (social_account_id, actor.workspace_id, platform),
+                ).fetchone()
+            if not acc:
+                acc = conn.execute(
+                    "SELECT id FROM social_accounts WHERE workspace_id=? AND platform=? AND lower(handle)=lower(?)",
+                    (actor.workspace_id, platform, clean_handle),
+                ).fetchone()
+            if acc:
+                acc_id = acc["id"]
+                conn.execute(
+                    """UPDATE social_accounts
+                       SET external_account_id=?, display_name=?, active_provider=?, status='connected', updated_at=?
+                       WHERE id=?""",
+                    (external_account_id.strip() or clean_handle, display_name.strip() or clean_handle,
+                     spec.default_provider, now, acc_id),
+                )
+            else:
+                acc_id = str(uuid.uuid4())
+                conn.execute(
+                    """INSERT INTO social_accounts
+                       (id,workspace_id,platform,external_account_id,handle,display_name,account_type,active_provider,capabilities_json,status,created_at,updated_at)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (acc_id, actor.workspace_id, platform, external_account_id.strip() or clean_handle,
+                     clean_handle, display_name.strip() or clean_handle, "professional", spec.default_provider,
+                     json.dumps({"supported_kinds": list(spec.supported_kinds)}), "connected", now, now),
+                )
+            aad = f"{actor.workspace_id}:{acc_id}"
+            enc = encrypt_secret(token_clean, self.master_key, aad=aad, key_version="v1")
+            ref_enc = encrypt_secret(refresh_token.strip(), self.master_key, aad=aad, key_version="v1") if refresh_token.strip() else ""
+            conn.execute("UPDATE oauth_connections SET revoked_at=? WHERE social_account_id=? AND revoked_at IS NULL", (now, acc_id))
+            conn_id = str(uuid.uuid4())
+            conn.execute(
+                """INSERT INTO oauth_connections
+                   (id,workspace_id,social_account_id,login_flow,graph_host,scopes_granted,access_token_enc,refresh_token_enc,key_version,expires_at,health_status,last_checked_at,created_at,updated_at)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (conn_id, actor.workspace_id, acc_id, flow, spec.graph_host, scopes,
+                 enc, ref_enc, "v1", now + max(300, int(expires_in_sec)), "healthy", now, now, now),
+            )
+            self._audit(conn, actor.workspace_id, actor.actor_type, actor.user_id, "social_account", acc_id,
+                        "platform_account_connected", {"platform": platform, "handle": clean_handle, "login_flow": flow})
+        return {
+            "social_account_id": acc_id,
+            "connection_id": conn_id,
+            "platform": platform,
+            "handle": clean_handle,
+            "status": "connected",
+            "health_status": "healthy",
+        }
+
+    def disconnect_account(self, actor: ActorContext, *, social_account_id: str) -> dict:
+        if actor.role not in ("owner", "approver"):
+            raise PermissionError("Hesap bağlantısını kesme yetkiniz yok.")
+        now = time.time()
+        with self.db.connect() as conn:
+            acc = conn.execute(
+                "SELECT id, platform, handle FROM social_accounts WHERE id=? AND workspace_id=?",
+                (social_account_id, actor.workspace_id),
+            ).fetchone()
+            if not acc:
+                raise PermissionError("Hesap bu çalışma alanında bulunamadı.")
+            conn.execute(
+                "UPDATE oauth_connections SET revoked_at=?, health_status='revoked', updated_at=? WHERE social_account_id=? AND revoked_at IS NULL",
+                (now, now, social_account_id),
+            )
+            conn.execute(
+                "UPDATE social_accounts SET status='disconnected', updated_at=? WHERE id=?",
+                (now, social_account_id),
+            )
+            self._audit(conn, actor.workspace_id, actor.actor_type, actor.user_id, "social_account", social_account_id,
+                        "platform_account_disconnected", {"platform": acc["platform"], "handle": acc["handle"]})
+        return {"social_account_id": social_account_id, "status": "disconnected"}
+
+    def start_oauth_flow(self, actor: ActorContext, *, platform: str, handle_hint: str = "") -> dict:
+        if actor.role not in ("owner", "approver"):
+            raise PermissionError("OAuth başlatma yetkiniz yok.")
+        spec = PLATFORMS.get(platform)
+        if not spec:
+            raise ValueError(f"Desteklenmeyen platform: {platform}")
+        client_id, _secret, redirect_uri = self._resolve_platform_credentials(actor.workspace_id, platform)
+        if not client_id:
+            raise ValueError(
+                f"{spec.name} için OAuth Uygulama ID'si (Client ID) henüz girilmedi. "
+                f"Önce 'OAuth Ayarları'ndan {spec.name} App ID/Secret bilgisini kaydedin veya 'Hızlı Token ile Aktive Et' seçeneğini kullanın."
+            )
+        state = secrets.token_urlsafe(24)
+        verifier, challenge = generate_pkce_pair() if spec.uses_pkce else ("", "")
+        now = time.time()
+        with self.db.connect() as conn:
+            conn.execute("DELETE FROM oauth_states WHERE expires_at < ?", (now,))
+            conn.execute(
+                """INSERT INTO oauth_states
+                   (state,workspace_id,platform,login_flow,handle_hint,pkce_verifier,expires_at,created_at)
+                   VALUES(?,?,?,?,?,?,?,?)""",
+                (state, actor.workspace_id, platform, spec.default_login_flow, handle_hint.strip().lstrip("@"), verifier, now + 600, now),
+            )
+        url = build_authorize_url(spec, client_id=client_id, redirect_uri=redirect_uri, state=state, pkce_challenge=challenge)
+        return {"platform": platform, "authorize_url": url, "redirect_uri": redirect_uri}
+
+    def complete_oauth_callback(self, actor: ActorContext, *, platform: str, code: str, state: str) -> dict:
+        spec = PLATFORMS.get(platform)
+        if not spec:
+            raise ValueError(f"Desteklenmeyen platform: {platform}")
+        now = time.time()
+        with self.db.connect() as conn:
+            st = conn.execute(
+                "SELECT * FROM oauth_states WHERE state=? AND platform=? AND workspace_id=?",
+                (state, platform, actor.workspace_id),
+            ).fetchone()
+            if not st or st["expires_at"] < now:
+                raise ValueError("OAuth oturum durumu (state) geçersiz veya süresi dolmuş. Lütfen tekrar bağlanın.")
+            conn.execute("DELETE FROM oauth_states WHERE state=?", (state,))
+        client_id, client_secret, redirect_uri = self._resolve_platform_credentials(actor.workspace_id, platform)
+        token_data = exchange_oauth_code(
+            spec,
+            client_id=client_id,
+            client_secret=client_secret,
+            code=code,
+            redirect_uri=redirect_uri,
+            pkce_verifier=st["pkce_verifier"],
+        )
+        access_token = str(token_data.get("access_token") or token_data.get("data", {}).get("access_token") or "")
+        refresh_token = str(token_data.get("refresh_token") or token_data.get("data", {}).get("refresh_token") or "")
+        expires_in = int(token_data.get("expires_in") or token_data.get("data", {}).get("expires_in") or 5184000)
+        ext_id = str(token_data.get("user_id") or token_data.get("open_id") or token_data.get("data", {}).get("open_id") or "")
+        if not access_token:
+            raise RuntimeError("Sağlayıcıdan erişim anahtarı (access_token) alınamadı.")
+        handle = st["handle_hint"] or (ext_id if ext_id else f"{platform}_hesabi")
+        return self.connect_platform_account(
+            actor,
+            platform=platform,
+            handle=handle,
+            access_token=access_token,
+            refresh_token=refresh_token,
+            external_account_id=ext_id or handle,
+            login_flow=st["login_flow"],
+            expires_in_sec=expires_in,
+        )
+
+    def list_media(self, actor: ActorContext) -> list[dict]:
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                """SELECT id, original_filename, mime_type, detected_magic_type, byte_size,
+                          width, height, sha256, attribution_license, created_at
+                   FROM media_assets WHERE workspace_id=? ORDER BY created_at DESC LIMIT 100""",
+                (actor.workspace_id,),
+            ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            tok = sign_media_token(actor.workspace_id, d["id"], "original", self.master_key, ttl_sec=1800)
+            d["preview_url"] = f"/m/{tok}"
+            out.append(d)
+        return out
+
+    def analytics_summary(self, actor: ActorContext) -> dict:
+        with self.db.connect() as conn:
+            acc_counts = conn.execute(
+                "SELECT platform, status, COUNT(*) AS cnt FROM social_accounts WHERE workspace_id=? GROUP BY platform, status",
+                (actor.workspace_id,),
+            ).fetchall()
+            pub_counts = conn.execute(
+                "SELECT state, COUNT(*) AS cnt FROM scheduled_publications WHERE workspace_id=? GROUP BY state",
+                (actor.workspace_id,),
+            ).fetchall()
+            media_cnt = conn.execute(
+                "SELECT COUNT(*) AS cnt, COALESCE(SUM(byte_size), 0) AS total_bytes FROM media_assets WHERE workspace_id=?",
+                (actor.workspace_id,),
+            ).fetchone()
+            attempts = conn.execute(
+                "SELECT outcome, COUNT(*) AS cnt FROM delivery_attempts WHERE workspace_id=? GROUP BY outcome",
+                (actor.workspace_id,),
+            ).fetchall()
+        state_map = {r["state"]: r["cnt"] for r in pub_counts}
+        return {
+            "accounts_by_platform": [dict(r) for r in acc_counts],
+            "publications_by_state": state_map,
+            "total_publications": sum(state_map.values()),
+            "media_count": media_cnt["cnt"] if media_cnt else 0,
+            "media_total_bytes": media_cnt["total_bytes"] if media_cnt else 0,
+            "delivery_outcomes": {r["outcome"]: r["cnt"] for r in attempts},
         }
