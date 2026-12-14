@@ -27,6 +27,7 @@ from app.autopilot import build_weekly_schedule_slots, get_brand_preset, render_
 from app.crypto import decrypt_secret, encrypt_secret, sign_media_token, verify_media_token
 from app.db import Database
 from app.manychat import compose_dm_payload, match_keyword, send_instagram_private_reply, verify_meta_webhook_signature
+from app.instagram_oauth import verify_unified_account
 from app.oauth_catalog import (
     PLATFORMS,
     build_authorize_url,
@@ -795,7 +796,7 @@ class SocialStudioApp:
         accounts = self.list_accounts(actor)
         with self.db.connect() as conn:
             cfg_rows = conn.execute(
-                "SELECT platform, client_id, redirect_uri, updated_at FROM platform_app_configs WHERE workspace_id=?",
+                "SELECT platform, client_id, redirect_uri, extra_json, updated_at FROM platform_app_configs WHERE workspace_id=?",
                 (actor.workspace_id,),
             ).fetchall()
         cfg_map = {r["platform"]: dict(r) for r in cfg_rows}
@@ -812,6 +813,7 @@ class SocialStudioApp:
                 **item,
                 "oauth_configured": bool(client_id),
                 "client_id_masked": masked,
+                "config_id": str(json.loads(cfg["extra_json"] or "{}").get("config_id", "")) if cfg else "",
                 "redirect_uri": (cfg["redirect_uri"] if cfg and cfg.get("redirect_uri") else f"{self.public_base_url}/api/v1/oauth/{pid}/callback"),
                 "connected_count": connected_count,
                 "accounts": p_accs,
@@ -826,6 +828,7 @@ class SocialStudioApp:
         client_id: str,
         client_secret: str,
         redirect_uri: str = "",
+        config_id: str | None = None,
     ) -> dict:
         if actor.role not in ("owner", "approver"):
             raise PermissionError("Platform OAuth ayarları yalnızca sahip yetkisindedir.")
@@ -835,6 +838,8 @@ class SocialStudioApp:
         csec = client_secret.strip()
         if not cid:
             raise ValueError("Client ID / App ID boş olamaz.")
+        if config_id is not None and (platform != "instagram" or (config_id and not config_id.isdigit())):
+            raise ValueError("Instagram Unified Login Configuration ID sayısal olmalıdır.")
         now = time.time()
         redir = redirect_uri.strip() or f"{self.public_base_url}/api/v1/oauth/{platform}/callback"
         with self.db.connect() as conn:
@@ -860,6 +865,16 @@ class SocialStudioApp:
                        VALUES(?,?,?,?,?,?,?,?)""",
                     (str(uuid.uuid4()), actor.workspace_id, platform, cid, sec_enc, "v1", redir, now),
                 )
+            if config_id is not None:
+                row = conn.execute("SELECT extra_json FROM platform_app_configs WHERE workspace_id=? AND platform=?",
+                                   (actor.workspace_id, platform)).fetchone()
+                extra = json.loads(row["extra_json"] or "{}")
+                if config_id:
+                    extra["config_id"] = config_id
+                else:
+                    extra.pop("config_id", None)
+                conn.execute("UPDATE platform_app_configs SET extra_json=? WHERE workspace_id=? AND platform=?",
+                             (json.dumps(extra), actor.workspace_id, platform))
             self._audit(conn, actor.workspace_id, actor.actor_type, actor.user_id, "platform_app_config", platform,
                         "oauth_app_configured", {"platform": platform, "redirect_uri": redir})
         return {"platform": platform, "oauth_configured": True, "redirect_uri": redir}
@@ -876,8 +891,9 @@ class SocialStudioApp:
         refresh_token: str = "",
         login_flow: str = "",
         scopes_granted: str = "",
-        expires_in_sec: int = 5184000,
+        expires_in_sec: int | None = 5184000,
         social_account_id: str = "",
+        connection_metadata: dict | None = None,
     ) -> dict:
         if actor.role not in ("owner", "approver"):
             raise PermissionError("Hesap bağlantısı yalnızca sahip/onaylayıcı yetkisindedir.")
@@ -891,6 +907,7 @@ class SocialStudioApp:
         if len(token_clean) < 8:
             raise ValueError("Geçerli bir OAuth erişim anahtarı (access token) gereklidir.")
         flow = login_flow.strip() or spec.default_login_flow
+        graph_host = "graph.facebook.com" if platform == "instagram" and flow in ("unified_login", "facebook_login") else spec.graph_host
         scopes = scopes_granted.strip() or ",".join(spec.default_scopes)
         now = time.time()
         with self.db.connect() as conn:
@@ -933,9 +950,12 @@ class SocialStudioApp:
                 """INSERT INTO oauth_connections
                    (id,workspace_id,social_account_id,login_flow,graph_host,scopes_granted,access_token_enc,refresh_token_enc,key_version,expires_at,health_status,last_checked_at,created_at,updated_at)
                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (conn_id, actor.workspace_id, acc_id, flow, spec.graph_host, scopes,
-                 enc, ref_enc, "v1", now + max(300, int(expires_in_sec)), "healthy", now, now, now),
+                (conn_id, actor.workspace_id, acc_id, flow, graph_host, scopes,
+                 enc, ref_enc, "v1", None if expires_in_sec is None else now + max(300, int(expires_in_sec)), "healthy", now, now, now),
             )
+            if connection_metadata:
+                conn.execute("INSERT INTO oauth_connection_metadata(connection_id,client_business_id,config_id,verified_at) VALUES(?,?,?,?)",
+                             (conn_id, connection_metadata["client_business_id"], connection_metadata["config_id"], now))
             self._audit(conn, actor.workspace_id, actor.actor_type, actor.user_id, "social_account", acc_id,
                         "platform_account_connected", {"platform": platform, "handle": clean_handle, "login_flow": flow})
         return {
@@ -985,6 +1005,8 @@ class SocialStudioApp:
         state = secrets.token_urlsafe(24)
         verifier, challenge = generate_pkce_pair() if spec.uses_pkce else ("", "")
         flow_name = "unified_login" if (platform == "instagram" and extra.get("config_id")) else spec.default_login_flow
+        if flow_name == "unified_login" and not handle_hint.strip().lstrip("@"):
+            raise ValueError("Hedef Instagram kullanıcı adını belirtin veya hesap satırındaki Bağla düğmesini kullanın.")
         now = time.time()
         with self.db.connect() as conn:
             conn.execute("DELETE FROM oauth_states WHERE expires_at < ?", (now,))
@@ -1027,6 +1049,17 @@ class SocialStudioApp:
         if not access_token:
             raise RuntimeError("Sağlayıcıdan erişim anahtarı (access_token) alınamadı.")
         handle = st["handle_hint"] or (ext_id if ext_id else f"{platform}_hesabi")
+        verified_scopes = ""
+        connection_metadata = None
+        if platform == "instagram" and st["login_flow"] == "unified_login":
+            profile = verify_unified_account(token=access_token, client_id=client_id,
+                                             client_secret=client_secret, expected_handle=st["handle_hint"])
+            ext_id, handle = profile["id"], profile["username"]
+            verified_scopes = ",".join(profile["scopes"])
+            expires_in = None if profile["expires_at"] is None else int(profile["expires_at"] - now)
+            if expires_in is not None and expires_in <= 0:
+                raise ValueError("Meta erişim anahtarının süresi dolmuş.")
+            connection_metadata = {"client_business_id": profile["client_business_id"], "config_id": str(extra["config_id"])}
         return self.connect_platform_account(
             actor,
             platform=platform,
@@ -1036,6 +1069,8 @@ class SocialStudioApp:
             external_account_id=ext_id or handle,
             login_flow=st["login_flow"],
             expires_in_sec=expires_in,
+            scopes_granted=verified_scopes,
+            connection_metadata=connection_metadata,
         )
 
     def list_media(self, actor: ActorContext) -> list[dict]:
@@ -1171,6 +1206,7 @@ class SocialStudioApp:
                     "Vaka, EKG, kan gazı ve toksikoloji. Öğren. Çöz. Tekrar et.",
                     "#0ea5a4",
                     [
+                        {"label": "📸 Instagram — @acilyandal", "url": "https://www.instagram.com/acilyandal/"},
                         {"label": "🌐 AcilYanDal Eğitim Platformu", "url": "https://acilyandal.com"},
                         {"label": "📺 YouTube — AcilYanDal Shorts & Dersler", "url": "https://www.youtube.com/@AcilYandal"},
                         {"label": "🎵 TikTok — @acil.yandal.com", "url": "https://www.tiktok.com/@acil.yandal.com"},
