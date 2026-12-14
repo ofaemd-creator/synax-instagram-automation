@@ -247,7 +247,7 @@ function renderManychat() {
     </div>
     <div class="cap-list">${(r.keywords || []).map(k => `<span class="cap">🔑 ${esc(k)}</span>`).join("")}</div>
     <div class="muted"><strong>Yorum Yanıtı:</strong> ${esc(r.public_reply_text || "—")}</div>
-    <div style="color:#dceaf0;font-size:12.5px;"><strong>Özel DM:</strong> ${esc(r.dm_message_text)} ${r.dm_cta_url ? `→ <code>${esc(r.dm_cta_url)}</code>` : ""}</div>
+    <div style="color:#1e293b;font-size:12.5px;"><strong>Özel DM:</strong> ${esc(r.dm_message_text)} ${r.dm_cta_url ? `→ <code>${esc(r.dm_cta_url)}</code>` : ""}</div>
     <div class="pub-actions">
       <button class="btn-sec btn-sm" onclick="toggleAutomation('${esc(r.id)}', ${r.is_active ? "false" : "true"})">${r.is_active ? "⏸ Duraklat" : "▶ Aktive Et"}</button>
       <button class="btn-danger btn-sm" onclick="deleteAutomation('${esc(r.id)}')">Sil</button>
@@ -329,7 +329,7 @@ async function runAutomationSim() {
       box.innerHTML = `<div class="pub-item" style="border-color:rgba(16,185,129,.45);">
         <div><span class="pill ok">✓ Eşleşti: ${esc(res.matched_keyword)}</span> <strong>${esc(res.rule_name)}</strong></div>
         <div class="muted"><strong>Yorum Yanıtı:</strong> ${esc(res.public_reply || "—")}</div>
-        <div style="white-space:pre-wrap;color:#e6f2f5;"><strong>Gönderilecek DM:</strong>\n${esc(res.dm_message)}</div>
+        <div style="white-space:pre-wrap;color:#0f172a;"><strong>Gönderilecek DM:</strong>\n${esc(res.dm_message)}</div>
       </div>`;
       await refreshAll();
     }
@@ -392,7 +392,9 @@ function renderPlatforms() {
             </div>
             ${isOk
               ? `<button class="btn-danger btn-sm" onclick="disconnectAcc('${esc(a.id)}','${esc(a.handle)}')">Kes</button>`
-              : `<button class="btn-sec btn-sm" onclick="openTokenModal('${esc(p.id)}','${esc(a.handle)}')">Aktive Et</button>`
+              : p.id === "instagram"
+                ? `<button class="btn-sec btn-sm" onclick="startOAuth('${esc(p.id)}','${esc(a.handle)}')">🔗 Bağla</button>`
+                : `<button class="btn-sec btn-sm" onclick="openTokenModal('${esc(p.id)}','${esc(a.handle)}')">Aktive Et</button>`
             }
           </div>`;
         }).join("") + `</div>`
@@ -429,6 +431,8 @@ function openConfigModal(pid) {
   document.getElementById("cfgClientId").value = "";
   document.getElementById("cfgClientId").placeholder = p.client_id_masked ? `Kayıtlı: ${p.client_id_masked} (güncellemek için yazın)` : "App ID / Client ID";
   document.getElementById("cfgClientSecret").value = "";
+  document.getElementById("cfgUnifiedField").hidden = pid !== "instagram";
+  document.getElementById("cfgUnifiedId").value = p.config_id || "";
   document.getElementById("cfgDevPortal").href = p.dev_portal_url;
   document.getElementById("oauthConfigModal").classList.add("open");
 }
@@ -442,7 +446,7 @@ async function saveOAuthConfig() {
     await api(`/api/v1/platforms/${pid}/config`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ client_id, client_secret }),
+      body: JSON.stringify({ client_id, client_secret, ...(pid === "instagram" ? { config_id: document.getElementById("cfgUnifiedId").value.trim() } : {}) }),
     });
     closeModal("oauthConfigModal");
     await refreshAll();
@@ -452,18 +456,27 @@ async function saveOAuthConfig() {
   }
 }
 
-async function startOAuth(pid) {
+async function startOAuth(pid, handleHint = "") {
   const p = STATE.platforms.find(x => x.id === pid);
   if (p && !p.oauth_configured) {
     toast(`${p.name} için önce OAuth App ID/Secret girin veya 'Token ile Aktive Et' seçeneğini kullanın.`, true);
     openConfigModal(pid);
     return;
   }
+  if (pid === "instagram" && !handleHint) {
+    const answer = window.prompt("Bağlanacak Instagram kullanıcı adı (@ olmadan):", "");
+    if (!answer) return;
+    handleHint = answer.trim().replace(/^@/, "");
+  }
+  if (pid === "instagram" && !/^[A-Za-z0-9_.]{1,30}$/.test(handleHint)) {
+    toast("Geçerli bir Instagram kullanıcı adı girin.", true);
+    return;
+  }
   try {
     const res = await api(`/api/v1/oauth/${pid}/start`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
+      body: JSON.stringify({ handle_hint: handleHint }),
     });
     if (res.authorize_url) {
       window.location.href = res.authorize_url;
@@ -689,7 +702,7 @@ function renderPubCard(p, compact) {
       </div>
       <span class="muted">🕒 ${esc(dtStr)} (${esc(p.scheduled_timezone || "Europe/Istanbul")})</span>
     </div>
-    <div style="white-space:pre-wrap;color:#dceaf0;">${esc((p.caption || "").slice(0, compact ? 160 : 500))}</div>
+    <div style="white-space:pre-wrap;color:#1e293b;">${esc((p.caption || "").slice(0, compact ? 160 : 500))}</div>
     ${p.last_error_message ? `<div class="pill err">⚠ ${esc(p.last_error_message)}</div>` : ""}
     ${compact ? "" : `<div class="pub-actions">
       ${canApprove ? `<button class="btn-primary btn-sm" onclick="approvePub('${esc(p.id)}','${esc(p.content_sha256)}')">✅ Onayla &amp; Zamanla</button>` : ""}

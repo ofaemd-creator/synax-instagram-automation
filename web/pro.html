@@ -7,14 +7,16 @@
   <link rel="stylesheet" href="/static/pro.css" />
 </head>
 <body>
-  <nav class="suite-bar">
-    <a class="suite-brand" href="https://synaxcode.com">⚡ SYNAXCODE Suite</a>
-    <div class="suite-links">
+  <nav class="synax-suite-bar" aria-label="SYNAX Suite Navigation">
+    <a class="sb-brand" href="https://synaxcode.com"><span class="sb-mark">SX</span><span>SYNAX</span></a>
+    <div class="sb-links">
       <a href="https://synaxcode.com">Ana Portal</a>
       <a href="https://chat.synaxcode.com">Chat 2.0</a>
       <a href="https://code.synaxcode.com">Web IDE</a>
       <a href="https://social.synaxcode.com" class="active">Social Studio</a>
+      <a href="https://synaxcode.org">Akademik</a>
       <a href="https://synaxcode.com/benchmarks.html">Benchmarks</a>
+      <a href="https://synaxcode.com/news.html">Haberler</a>
       <a href="https://synaxcode.com/legal.html">Lisans &amp; KVKK</a>
     </div>
   </nav>
@@ -378,6 +380,10 @@
       <div class="field">
         <label for="cfgClientId">App ID / Client ID (veya TikTok Client Key)</label>
         <input id="cfgClientId" type="text" placeholder="Örn: 123456789012345" />
+      </div>
+      <div class="field" id="cfgUnifiedField" hidden>
+        <label for="cfgUnifiedId">Instagram Unified Login — Configuration ID</label>
+        <input id="cfgUnifiedId" type="text" inputmode="numeric" placeholder="Meta yapılandırma kimliği" />
       </div>
       <div class="field">
         <label for="cfgClientSecret">App Secret / Client Secret (Sunucuda AEAD-256 şifrelenir)</label>

@@ -120,12 +120,16 @@ def make_handler(app: SocialStudioApp, owner: ActorContext, access_key: str):
                 color = html_lib.escape(bio.get("theme_color") or "#0ea5a4")
                 page = f"""<!DOCTYPE html><html lang="tr"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
 <title>{html_lib.escape(bio['title'])} — SYNAX Bio</title>
-<style>body{{margin:0;min-height:100vh;background:radial-gradient(circle at top,#102836,#070e14 65%);color:#e8f3f6;font-family:-apple-system,Inter,sans-serif;display:flex;align-items:center;justify-content:center;padding:24px}}
-.box{{max-width:420px;width:100%;text-align:center}}.av{{width:78px;height:78px;margin:0 auto 14px;border-radius:50%;background:{color};display:flex;align-items:center;justify-content:center;font-size:26px;font-weight:900;color:#071016}}
-h1{{margin:0 0 6px;font-size:22px}}p{{margin:0 0 22px;color:#9bb2bf;font-size:13.5px}}
-.link{{display:block;padding:14px 18px;margin-bottom:11px;border-radius:13px;background:rgba(15,29,40,.9);border:1px solid rgba(142,226,219,.24);color:#e8f3f6;text-decoration:none;font-weight:700;transition:.15s}}
-.link:hover{{border-color:{color};transform:translateY(-1px)}}.ft{{margin-top:24px;font-size:11.5px;color:#6f8a98}}</style></head>
-<body><div class="box"><div class="av">@{html_lib.escape(bio['handle'][:2].upper())}</div><h1>{html_lib.escape(bio['title'])}</h1><p>{html_lib.escape(bio['subtitle'])}</p>{links_html}<div class="ft">⚡ SYNAX Social Studio SmartLink</div></div></body></html>"""
+<style>body{{margin:0;min-height:100vh;background:#f8fafc;color:#0f172a;font-family:-apple-system,Inter,sans-serif;display:flex;flex-direction:column}}
+.bar{{display:flex;align-items:center;justify-content:space-between;height:52px;padding:0 20px;background:rgba(255,255,255,.94);border-bottom:1px solid #e2e8f0;position:sticky;top:0}}
+.bar a{{color:#0f172a;text-decoration:none;font-weight:800;font-size:13.5px;display:inline-flex;align-items:center;gap:8px}}.mk{{width:24px;height:24px;border-radius:6px;background:#0f766e;color:#fff;display:inline-flex;align-items:center;justify-content:center;font-size:11px}}
+.wrap{{flex:1;display:flex;align-items:center;justify-content:center;padding:28px 18px}}.box{{max-width:420px;width:100%;text-align:center;background:#fff;border:1px solid #e2e8f0;border-radius:20px;padding:28px 22px;box-shadow:0 8px 24px rgba(15,23,42,.06)}}
+.av{{width:76px;height:76px;margin:0 auto 14px;border-radius:50%;background:{color};display:flex;align-items:center;justify-content:center;font-size:25px;font-weight:900;color:#fff}}
+h1{{margin:0 0 6px;font-size:21px;color:#0f172a}}p{{margin:0 0 22px;color:#475569;font-size:13.5px}}
+.link{{display:block;padding:13px 16px;margin-bottom:10px;border-radius:12px;background:#f8fafc;border:1px solid #e2e8f0;color:#0f172a;text-decoration:none;font-weight:700;transition:.15s}}
+.link:hover{{border-color:{color};background:#fff;transform:translateY(-1px)}}.ft{{margin-top:20px;font-size:11.5px;color:#64748b}}</style></head>
+<body><nav class="bar"><a href="https://synaxcode.com"><span class="mk">SX</span>SYNAX</a><a href="https://social.synaxcode.com" style="font-weight:600;color:#0f766e;font-size:12.5px;">Social Studio →</a></nav>
+<div class="wrap"><div class="box"><div class="av">@{html_lib.escape(bio['handle'][:2].upper())}</div><h1>{html_lib.escape(bio['title'])}</h1><p>{html_lib.escape(bio['subtitle'])}</p>{links_html}<div class="ft">⚡ SYNAX Social Studio SmartLink</div></div></div></body></html>"""
                 return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
             if path == "/api/v1/webhooks/meta":
                 qs = parse_qs(parts.query)
@@ -249,6 +253,7 @@ h1{{margin:0 0 6px;font-size:22px}}p{{margin:0 0 22px;color:#9bb2bf;font-size:13
                         client_id=str(data.get("client_id", "")),
                         client_secret=str(data.get("client_secret", "")),
                         redirect_uri=str(data.get("redirect_uri", "")),
+                        config_id=str(data["config_id"]) if "config_id" in data else None,
                     ))
 
                 if path.startswith("/api/v1/oauth/") and path.endswith("/start"):
