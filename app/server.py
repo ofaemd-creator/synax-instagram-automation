@@ -16,8 +16,11 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 from app.crypto import load_or_create_master_key
 from app.db import Database
+from app.manychat import verify_meta_webhook_signature
 from app.services import ActorContext, SocialStudioApp
 from app.storage import LocalDiskStorage
+import hashlib
+import html as html_lib
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB_DIR = ROOT / "web"
@@ -99,12 +102,37 @@ def make_handler(app: SocialStudioApp, owner: ActorContext, access_key: str):
             parts = urlsplit(self.path)
             path = parts.path
             if path == "/health":
-                return self._send(200, {"status": "ok", "service": "synax-social-studio", "phase": 2, "platforms": 6})
+                return self._send(200, {"status": "ok", "service": "synax-social-studio", "phase": 3, "platforms": 6, "features": ["metricool_autopilot", "manychat_dm", "smartlinks"]})
             if path == "/":
                 return self._send(200, (WEB_DIR / "pro.html").read_bytes(), "text/html; charset=utf-8")
             if path in STATIC_FILES:
                 fname, mime = STATIC_FILES[path]
                 return self._send(200, (WEB_DIR / fname).read_bytes(), mime)
+            if path.startswith("/u/"):
+                handle = path[3:].strip("/")
+                bio = app.get_public_bio_page(handle)
+                if not bio:
+                    return self._send(404, b"<h1>Sayfa bulunamadi</h1>", "text/html; charset=utf-8")
+                links_html = "".join(
+                    f'<a class="link" href="{html_lib.escape(l.get("url","#"))}" target="_blank" rel="noopener">{html_lib.escape(l.get("label","Link"))}</a>'
+                    for l in bio.get("links", [])
+                )
+                color = html_lib.escape(bio.get("theme_color") or "#0ea5a4")
+                page = f"""<!DOCTYPE html><html lang="tr"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>{html_lib.escape(bio['title'])} — SYNAX Bio</title>
+<style>body{{margin:0;min-height:100vh;background:radial-gradient(circle at top,#102836,#070e14 65%);color:#e8f3f6;font-family:-apple-system,Inter,sans-serif;display:flex;align-items:center;justify-content:center;padding:24px}}
+.box{{max-width:420px;width:100%;text-align:center}}.av{{width:78px;height:78px;margin:0 auto 14px;border-radius:50%;background:{color};display:flex;align-items:center;justify-content:center;font-size:26px;font-weight:900;color:#071016}}
+h1{{margin:0 0 6px;font-size:22px}}p{{margin:0 0 22px;color:#9bb2bf;font-size:13.5px}}
+.link{{display:block;padding:14px 18px;margin-bottom:11px;border-radius:13px;background:rgba(15,29,40,.9);border:1px solid rgba(142,226,219,.24);color:#e8f3f6;text-decoration:none;font-weight:700;transition:.15s}}
+.link:hover{{border-color:{color};transform:translateY(-1px)}}.ft{{margin-top:24px;font-size:11.5px;color:#6f8a98}}</style></head>
+<body><div class="box"><div class="av">@{html_lib.escape(bio['handle'][:2].upper())}</div><h1>{html_lib.escape(bio['title'])}</h1><p>{html_lib.escape(bio['subtitle'])}</p>{links_html}<div class="ft">⚡ SYNAX Social Studio SmartLink</div></div></body></html>"""
+                return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
+            if path == "/api/v1/webhooks/meta":
+                qs = parse_qs(parts.query)
+                expected_tok = os.environ.get("SYNAX_META_WEBHOOK_VERIFY_TOKEN") or hashlib.sha256(app.master_key + b":meta_webhook").hexdigest()[:24]
+                if (qs.get("hub.mode") or [""])[0] == "subscribe" and hmac.compare_digest((qs.get("hub.verify_token") or [""])[0], expected_tok):
+                    return self._send(200, (qs.get("hub.challenge") or [""])[0].encode("utf-8"), "text/plain; charset=utf-8")
+                return self._send(403, {"error": "Webhook doğrulama tokenı eşleşmedi."})
             if path.startswith("/m/"):
                 token = path[3:].strip("/")
                 try:
@@ -143,6 +171,12 @@ def make_handler(app: SocialStudioApp, owner: ActorContext, access_key: str):
                 return self._send(200, {"media": app.list_media(owner)})
             if path == "/api/v1/analytics":
                 return self._send(200, app.analytics_summary(owner))
+            if path == "/api/v1/automations":
+                res = app.list_automations(owner)
+                res["verify_token"] = os.environ.get("SYNAX_META_WEBHOOK_VERIFY_TOKEN") or hashlib.sha256(app.master_key + b":meta_webhook").hexdigest()[:24]
+                return self._send(200, res)
+            if path == "/api/v1/biolinks":
+                return self._send(200, {"biolinks": app.list_bio_links(owner)})
             return self._send(404, {"error": "Bulunamadı."})
 
         def do_POST(self):
@@ -152,11 +186,38 @@ def make_handler(app: SocialStudioApp, owner: ActorContext, access_key: str):
                 max_len = 22 * 1024 * 1024 if path == "/api/v1/media/upload" else 2 * 1024 * 1024
                 if length < 1 or length > max_len:
                     return self._send(413, {"error": "İstek boyutu geçersiz."})
-                data = json.loads(self.rfile.read(length).decode("utf-8"))
+                raw_body = self.rfile.read(length)
+                data = json.loads(raw_body.decode("utf-8"))
                 if not isinstance(data, dict):
                     raise ValueError("JSON nesnesi gerekli.")
             except Exception:
                 return self._send(400, {"error": "Geçerli JSON gerekli."})
+
+            if path == "/api/v1/webhooks/meta":
+                _cid, secret, _redir, _extra = app._resolve_platform_credentials(owner.workspace_id, "instagram")
+                sig = self.headers.get("X-Hub-Signature-256", "")
+                if secret and not verify_meta_webhook_signature(raw_body, sig, secret):
+                    return self._send(403, {"error": "Geçersiz Meta webhook imzası."})
+                handled = 0
+                for entry in data.get("entry") or []:
+                    ig_id = str(entry.get("id") or "")
+                    accs = [a for a in app.list_accounts(owner) if a["platform"] == "instagram" and (not ig_id or a["external_account_id"] == ig_id)]
+                    target_acc = accs[0] if accs else None
+                    if not target_acc:
+                        continue
+                    for ch in entry.get("changes") or []:
+                        val = ch.get("value") or {}
+                        if ch.get("field") == "comments" and val.get("text"):
+                            app.simulate_automation(
+                                owner,
+                                social_account_id=target_acc["id"],
+                                incoming_text=str(val.get("text", "")),
+                                sender_handle=str((val.get("from") or {}).get("username") or "instagram_user"),
+                                comment_id=str(val.get("id") or ""),
+                                live_dispatch=True,
+                            )
+                            handled += 1
+                return self._send(200, {"ok": True, "handled": handled})
 
             if path == "/api/v1/auth/login":
                 cand = str(data.get("key", ""))
@@ -237,7 +298,7 @@ def make_handler(app: SocialStudioApp, owner: ActorContext, access_key: str):
                         scheduled_at_iso=str(data["scheduled_at_iso"]),
                         media_asset_ids=list(data.get("media_asset_ids") or []),
                         title=str(data.get("title", "")),
-                        clinical_review_note=str(data.get("clinical_review_note", "")),
+                        platform_metadata={"note": str(data.get("clinical_review_note", ""))} if data.get("clinical_review_note") else None,
                     ))
 
                 if path == "/api/v1/publications/approve":
@@ -253,6 +314,55 @@ def make_handler(app: SocialStudioApp, owner: ActorContext, access_key: str):
                     return self._send(200, app.cancel_publication(
                         owner,
                         scheduled_publication_id=data["scheduled_publication_id"],
+                    ))
+
+                if path == "/api/v1/publications/approve-all":
+                    return self._send(200, app.approve_all_drafts(
+                        owner,
+                        social_account_id=str(data.get("social_account_id", "")),
+                    ))
+
+                if path == "/api/v1/autopilot/generate":
+                    return self._send(200, app.generate_autopilot_pack(
+                        owner,
+                        social_account_id=str(data["social_account_id"]),
+                        days=int(data.get("days", 7)),
+                        custom_topic=str(data.get("custom_topic", "")),
+                    ))
+
+                if path == "/api/v1/automations/create":
+                    return self._send(200, app.create_automation_rule(
+                        owner,
+                        social_account_id=str(data["social_account_id"]),
+                        name=str(data.get("name", "")),
+                        keywords=list(data.get("keywords") or []),
+                        dm_message_text=str(data.get("dm_message_text", "")),
+                        public_reply_text=str(data.get("public_reply_text", "")),
+                        dm_cta_label=str(data.get("dm_cta_label", "")),
+                        dm_cta_url=str(data.get("dm_cta_url", "")),
+                        trigger_type=str(data.get("trigger_type", "comment_keyword")),
+                        match_mode=str(data.get("match_mode", "contains")),
+                    ))
+
+                if path == "/api/v1/automations/toggle":
+                    return self._send(200, app.toggle_automation_rule(
+                        owner,
+                        rule_id=str(data["rule_id"]),
+                        is_active=bool(data.get("is_active", True)),
+                    ))
+
+                if path == "/api/v1/automations/delete":
+                    return self._send(200, app.delete_automation_rule(
+                        owner,
+                        rule_id=str(data["rule_id"]),
+                    ))
+
+                if path == "/api/v1/automations/simulate":
+                    return self._send(200, app.simulate_automation(
+                        owner,
+                        social_account_id=str(data["social_account_id"]),
+                        incoming_text=str(data.get("incoming_text", "")),
+                        sender_handle=str(data.get("sender_handle", "ornek_takipci")),
                     ))
             except (ValueError, KeyError, PermissionError) as exc:
                 return self._send(400, {"error": str(exc)})
@@ -276,6 +386,7 @@ def main() -> None:
     access_key = load_or_create_access_key(data_dir / "access.key")
     app = SocialStudioApp(db=db, storage=storage, master_key=master_key, public_base_url=args.public_base_url)
     owner = app.bootstrap_owner()
+    app.ensure_flagship_brands(owner)
 
     srv = ThreadingHTTPServer((args.host, args.port), make_handler(app, owner, access_key))
     print(f"SYNAX Social Studio Pro listening on http://{args.host}:{args.port} (public: {args.public_base_url})", flush=True)

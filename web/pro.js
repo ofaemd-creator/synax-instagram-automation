@@ -6,6 +6,8 @@ const STATE = {
   media: [],
   audits: [],
   analytics: null,
+  automations: { rules: [], logs: [], webhook_url: "", verify_token: "" },
+  biolinks: [],
   activeTab: "overview",
   queueFilter: "all",
   modalPlatform: null,
@@ -98,11 +100,13 @@ function switchTab(tab) {
 
 async function refreshAll() {
   try {
-    const [cal, plats, med, an] = await Promise.all([
+    const [cal, plats, med, an, auto, bio] = await Promise.all([
       api("/api/v1/calendar"),
       api("/api/v1/platforms"),
       api("/api/v1/media"),
       api("/api/v1/analytics"),
+      api("/api/v1/automations"),
+      api("/api/v1/biolinks"),
     ]);
     STATE.accounts = cal.accounts || [];
     STATE.publications = cal.publications || [];
@@ -110,12 +114,16 @@ async function refreshAll() {
     STATE.platforms = plats.platforms || [];
     STATE.media = med.media || [];
     STATE.analytics = an;
+    STATE.automations = auto || { rules: [], logs: [] };
+    STATE.biolinks = (bio && bio.biolinks) || [];
 
     document.getElementById("authGate").classList.add("hidden");
     document.getElementById("appShell").classList.remove("hidden");
 
     renderBadges();
     renderOverview();
+    renderAutopilot();
+    renderManychat();
     renderPlatforms();
     renderComposerSelectors();
     renderQueue();
@@ -136,6 +144,198 @@ function renderBadges() {
   document.getElementById("badgeConnected").textContent = connected;
   document.getElementById("badgeQueue").textContent = STATE.publications.length;
   document.getElementById("badgeMedia").textContent = STATE.media.length;
+  const activeRules = (STATE.automations.rules || []).filter(r => r.is_active).length;
+  const ba = document.getElementById("badgeAuto");
+  if (ba) ba.textContent = activeRules;
+}
+
+/* Auto-Pilot & SmartLinks */
+function renderAutopilot() {
+  const opts = STATE.accounts.map(a =>
+    `<option value="${esc(a.id)}">@${esc(a.handle)} (${esc(a.platform)}${a.status === "connected" ? " · ✓ Bağlı" : " · Taslak Hazır"})</option>`
+  ).join("") || `<option value="">Hesap yok</option>`;
+  ["apAccount", "mcAccount", "simAccount"].forEach(id => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const prev = el.value;
+    el.innerHTML = opts;
+    if (prev && [...el.options].some(o => o.value === prev)) el.value = prev;
+  });
+
+  const bioEl = document.getElementById("bioLinksList");
+  if (bioEl) {
+    bioEl.innerHTML = STATE.biolinks.length
+      ? STATE.biolinks.map(b => `<div class="acc-chip">
+          <div>
+            <strong>${esc(b.title)}</strong>
+            <div class="muted">${esc(b.subtitle)}</div>
+          </div>
+          <a class="btn btn-sec btn-sm" href="${esc(b.public_url)}" target="_blank" rel="noopener">↗ ${esc(b.public_url.replace("https://", ""))}</a>
+        </div>`).join("")
+      : `<div class="muted">Bio sayfası henüz yok.</div>`;
+  }
+}
+
+async function runAutopilot() {
+  const social_account_id = document.getElementById("apAccount").value;
+  const days = parseInt(document.getElementById("apDays").value, 10) || 7;
+  const custom_topic = document.getElementById("apTopic").value.trim();
+  if (!social_account_id) { toast("Hedef hesap seçin.", true); return; }
+  const btn = document.getElementById("apGenBtn");
+  btn.disabled = true;
+  btn.textContent = "⏳ Görseller ve içerikler üretiliyor…";
+  try {
+    const res = await api("/api/v1/autopilot/generate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ social_account_id, days, custom_topic }),
+    });
+    document.getElementById("apTopic").value = "";
+    await refreshAll();
+    toast(`✓ @${res.handle} için ${res.created_count} adet 1080×1080 görsel + Türkçe Instagram gönderisi üretildi!`);
+    switchTab("queue");
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "⚡ Otomatik İçerik + Görsel Üret";
+  }
+}
+
+async function approveAllDrafts() {
+  try {
+    const res = await api("/api/v1/publications/approve-all", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    await refreshAll();
+    if (res.approved_count > 0) {
+      toast(`✅ ${res.approved_count} gönderi onaylandı ve zamanlandı!`);
+    } else if (res.failed && res.failed.length) {
+      toast(`⚠ Onay için önce Hesap Bağlantıları'ndan Instagram OAuth bağlayın (${res.failed[0].error}).`, true);
+    } else {
+      toast("Onay bekleyen taslak bulunmuyor.");
+    }
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+/* ManyChat Comment-to-DM */
+function renderManychat() {
+  const wh = document.getElementById("mcWebhookUrl");
+  const vt = document.getElementById("mcVerifyToken");
+  if (wh && STATE.automations.webhook_url) wh.textContent = STATE.automations.webhook_url;
+  if (vt && STATE.automations.verify_token) vt.textContent = STATE.automations.verify_token;
+
+  const listEl = document.getElementById("mcRulesList");
+  if (!listEl) return;
+  const rules = STATE.automations.rules || [];
+  if (!rules.length) {
+    listEl.innerHTML = `<div class="muted">Henüz otomasyon kuralı yok.</div>`;
+    return;
+  }
+  listEl.innerHTML = rules.map(r => `<div class="pub-item">
+    <div class="pub-top">
+      <div>
+        <strong>${esc(r.name)}</strong>
+        <span class="pill info">@${esc(r.handle)}</span>
+        <span class="pill ${r.is_active ? "ok" : "warn"}">${r.is_active ? "✓ Aktif" : "Pasif"}</span>
+      </div>
+      <span class="muted">Tetiklenme: <strong>${r.trigger_count || 0}</strong></span>
+    </div>
+    <div class="cap-list">${(r.keywords || []).map(k => `<span class="cap">🔑 ${esc(k)}</span>`).join("")}</div>
+    <div class="muted"><strong>Yorum Yanıtı:</strong> ${esc(r.public_reply_text || "—")}</div>
+    <div style="color:#dceaf0;font-size:12.5px;"><strong>Özel DM:</strong> ${esc(r.dm_message_text)} ${r.dm_cta_url ? `→ <code>${esc(r.dm_cta_url)}</code>` : ""}</div>
+    <div class="pub-actions">
+      <button class="btn-sec btn-sm" onclick="toggleAutomation('${esc(r.id)}', ${r.is_active ? "false" : "true"})">${r.is_active ? "⏸ Duraklat" : "▶ Aktive Et"}</button>
+      <button class="btn-danger btn-sm" onclick="deleteAutomation('${esc(r.id)}')">Sil</button>
+    </div>
+  </div>`).join("");
+}
+
+async function createAutomation() {
+  const social_account_id = document.getElementById("mcAccount").value;
+  const name = document.getElementById("mcName").value.trim();
+  const keywords = document.getElementById("mcKeywords").value.split(",").map(s => s.trim()).filter(Boolean);
+  const public_reply_text = document.getElementById("mcPubReply").value.trim();
+  const dm_message_text = document.getElementById("mcDmText").value.trim();
+  const dm_cta_label = document.getElementById("mcCtaLabel").value.trim();
+  const dm_cta_url = document.getElementById("mcCtaUrl").value.trim();
+  if (!social_account_id || !keywords.length || !dm_message_text) {
+    toast("Hesap, en az bir anahtar kelime ve DM metni gereklidir.", true);
+    return;
+  }
+  try {
+    await api("/api/v1/automations/create", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ social_account_id, name, keywords, public_reply_text, dm_message_text, dm_cta_label, dm_cta_url }),
+    });
+    document.getElementById("mcName").value = "";
+    document.getElementById("mcKeywords").value = "";
+    document.getElementById("mcDmText").value = "";
+    await refreshAll();
+    toast("Yeni Yorum → DM otomasyon akışı aktive edildi!");
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function toggleAutomation(rule_id, is_active) {
+  try {
+    await api("/api/v1/automations/toggle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ rule_id, is_active }),
+    });
+    await refreshAll();
+    toast(is_active ? "Kural aktive edildi." : "Kural duraklatıldı.");
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function deleteAutomation(rule_id) {
+  if (!confirm("Bu otomasyon akışını silmek istiyor musunuz?")) return;
+  try {
+    await api("/api/v1/automations/delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ rule_id }),
+    });
+    await refreshAll();
+    toast("Otomasyon kuralı silindi.");
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function runAutomationSim() {
+  const social_account_id = document.getElementById("simAccount").value;
+  const incoming_text = document.getElementById("simText").value.trim();
+  if (!incoming_text) { toast("Test etmek için bir örnek yorum yazın.", true); return; }
+  try {
+    const res = await api("/api/v1/automations/simulate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ social_account_id, incoming_text }),
+    });
+    const box = document.getElementById("simResult");
+    if (!res.matched) {
+      box.innerHTML = `<div class="pill warn">⚠ ${esc(res.message)}</div>`;
+    } else {
+      box.innerHTML = `<div class="pub-item" style="border-color:rgba(16,185,129,.45);">
+        <div><span class="pill ok">✓ Eşleşti: ${esc(res.matched_keyword)}</span> <strong>${esc(res.rule_name)}</strong></div>
+        <div class="muted"><strong>Yorum Yanıtı:</strong> ${esc(res.public_reply || "—")}</div>
+        <div style="white-space:pre-wrap;color:#e6f2f5;"><strong>Gönderilecek DM:</strong>\n${esc(res.dm_message)}</div>
+      </div>`;
+      await refreshAll();
+    }
+  } catch (e) {
+    toast(e.message, true);
+  }
 }
 
 function renderOverview() {

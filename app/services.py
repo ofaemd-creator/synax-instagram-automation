@@ -23,8 +23,10 @@ from pathlib import Path
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
+from app.autopilot import build_weekly_schedule_slots, get_brand_preset, render_instagram_card_jpeg
 from app.crypto import decrypt_secret, encrypt_secret, sign_media_token, verify_media_token
 from app.db import Database
+from app.manychat import compose_dm_payload, match_keyword, send_instagram_private_reply, verify_meta_webhook_signature
 from app.oauth_catalog import (
     PLATFORMS,
     build_authorize_url,
@@ -48,6 +50,8 @@ class ActorContext:
     workspace_id: str
     role: str
     actor_type: str = "user"  # user | worker | mcp_client | system
+    permission_scopes: frozenset[str] = frozenset()
+    client_id: str = ""
 
 
 def parse_tz_iso(value: str) -> tuple[float, str]:
@@ -377,7 +381,11 @@ class SocialStudioApp:
         note: str = "",
         now_override: float | None = None,
     ) -> dict:
-        if actor.actor_type == "mcp_client" or actor.role not in ("owner", "approver"):
+        ai_publish_allowed = (
+            actor.actor_type == "mcp_client" and bool(actor.client_id)
+            and "social:publish" in actor.permission_scopes
+        )
+        if (actor.actor_type == "mcp_client" and not ai_publish_allowed) or actor.role not in ("owner", "approver"):
             raise PermissionError("Yayın onayı yalnızca yetkili insan kullanıcı tarafından web arayüzünde verilebilir.")
         now = time.time() if now_override is None else now_override
         with self.db.connect() as conn:
@@ -1073,3 +1081,390 @@ class SocialStudioApp:
             "media_total_bytes": media_cnt["total_bytes"] if media_cnt else 0,
             "delivery_outcomes": {r["outcome"]: r["cnt"] for r in attempts},
         }
+
+    # ── Metricool Auto-Pilot + ManyChat Comment-to-DM + SmartLinks ──────────
+    def ensure_flagship_brands(self, actor: ActorContext) -> dict:
+        """Ensure @acilyandal and @acilsariseron accounts, starter ManyChat rules & SmartLinks exist."""
+        now = time.time()
+        brands = [
+            ("acilyandal", "AcilYanDal | Acil Tıp"),
+            ("acilsariseron", "Acil Sarı Seron"),
+        ]
+        account_ids: dict[str, str] = {}
+        with self.db.connect() as conn:
+            for handle, dname in brands:
+                row = conn.execute(
+                    "SELECT id FROM social_accounts WHERE workspace_id=? AND platform='instagram' AND lower(handle)=?",
+                    (actor.workspace_id, handle),
+                ).fetchone()
+                if row:
+                    account_ids[handle] = row["id"]
+                else:
+                    aid = str(uuid.uuid4())
+                    conn.execute(
+                        """INSERT INTO social_accounts
+                           (id,workspace_id,platform,external_account_id,handle,display_name,account_type,active_provider,capabilities_json,status,created_at,updated_at)
+                           VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        (aid, actor.workspace_id, "instagram", "", handle, dname, "professional", "meta_instagram",
+                         json.dumps({"supported_kinds": ["photo", "carousel", "reel", "story"]}), "disconnected", now, now),
+                    )
+                    account_ids[handle] = aid
+
+            # Seed starter ManyChat Comment-to-DM rules if workspace has none
+            existing_rules = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM automation_rules WHERE workspace_id=?",
+                (actor.workspace_id,),
+            ).fetchone()["cnt"]
+            if existing_rules == 0:
+                starter_rules = [
+                    (
+                        account_ids["acilyandal"],
+                        "AcilYanDal — EKG & Kılavuz DM Akışı",
+                        ["EKG", "KILAVUZ", "SGARBOSSA"],
+                        "DM kutunuza gönderdik! 📩 Başarılar dileriz.",
+                        "Merhaba! ⚡ İstediğiniz AcilYanDal EKG & Klinik Kılavuz özetleri hazır. Güncel dersler ve tüm kartlar için bağlantıya tıklayabilirsiniz:",
+                        "AcilYanDal Ders & Kılavuzlar",
+                        "https://acilyandal.com",
+                    ),
+                    (
+                        account_ids["acilyandal"],
+                        "AcilYanDal — YDUS Tekrar & Soru Seti",
+                        ["YDUS", "PDF", "SORU"],
+                        "YDUS kaynak linkini DM'den ilettik! 🎯",
+                        "Merhaba! 🎯 AcilYanDal YDUS & Board hızlı tekrar setine ve tüm sosyal kanallarımıza buradan ulaşabilirsiniz:",
+                        "AcilYanDal YDUS Merkezi",
+                        "https://acilyandal.com/sosyal.php",
+                    ),
+                    (
+                        account_ids["acilsariseron"],
+                        "Acil Sarı Seron — Sarı Serum Gerçekleri DM",
+                        ["SERUM", "SARI", "GERCEK"],
+                        "Sarı serum bilimsel özetini DM kutunuza bıraktık! 🟡📩",
+                        "Selam! 🟡 Acil serviste en çok sorulan 'Sarı Serum Gerçekleri' ve güvenli sağlık okuryazarlığı kartlarımız burada:",
+                        "Acil Sarı Seron Rehberi",
+                        "https://social.synaxcode.com/u/acilsariseron",
+                    ),
+                    (
+                        account_ids["acilsariseron"],
+                        "Acil Sarı Seron — Nöbet & İlk Yardım Linki",
+                        ["NOBET", "NÖBET", "LINK", "LİNK"],
+                        "Bağlantıyı DM'den gönderdik! 🚑💛",
+                        "Nöbetçi ekibe selam! 🚑 İlk yardım kırmızı bayrak kartları ve tüm bağlantılarımız burada:",
+                        "Tüm Bağlantılar",
+                        "https://social.synaxcode.com/u/acilsariseron",
+                    ),
+                ]
+                for aid, name, kws, pub_rep, dm_txt, cta_lbl, cta_url in starter_rules:
+                    conn.execute(
+                        """INSERT INTO automation_rules
+                           (id,workspace_id,social_account_id,name,trigger_type,keywords_json,match_mode,public_reply_text,dm_message_text,dm_cta_label,dm_cta_url,is_active,created_at,updated_at)
+                           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        (str(uuid.uuid4()), actor.workspace_id, aid, name, "comment_keyword",
+                         json.dumps(kws, ensure_ascii=False), "contains", pub_rep, dm_txt, cta_lbl, cta_url, 1, now, now),
+                    )
+
+            # Seed SmartLinks bio pages
+            bio_seeds = [
+                (
+                    "acilyandal",
+                    "AcilYanDal | Acil Tıp · YDUS · Board",
+                    "Vaka, EKG, kan gazı ve toksikoloji. Öğren. Çöz. Tekrar et.",
+                    "#0ea5a4",
+                    [
+                        {"label": "🌐 AcilYanDal Eğitim Platformu", "url": "https://acilyandal.com"},
+                        {"label": "📺 YouTube — AcilYanDal Shorts & Dersler", "url": "https://www.youtube.com/@AcilYandal"},
+                        {"label": "🎵 TikTok — @acil.yandal.com", "url": "https://www.tiktok.com/@acil.yandal.com"},
+                        {"label": "⚡ SYNAX AI Ekosistemi", "url": "https://synaxcode.com"},
+                    ],
+                ),
+                (
+                    "acilsariseron",
+                    "Acil Sarı Seron",
+                    "Acil servis kültürü, nöbet mizahı ve kanıta dayalı sağlık okuryazarlığı.",
+                    "#f59e0b",
+                    [
+                        {"label": "📸 Instagram — @acilsariseron", "url": "https://www.instagram.com/acilsariseron/"},
+                        {"label": "🩺 AcilYanDal Akademi", "url": "https://acilyandal.com"},
+                        {"label": "⚡ SYNAX AI ile Güçlendirildi", "url": "https://synaxcode.com"},
+                    ],
+                ),
+            ]
+            for handle, title, sub, color, links in bio_seeds:
+                conn.execute(
+                    """INSERT OR IGNORE INTO bio_links
+                       (id,workspace_id,handle,title,subtitle,theme_color,links_json,updated_at)
+                       VALUES(?,?,?,?,?,?,?,?)""",
+                    (str(uuid.uuid4()), actor.workspace_id, handle, title, sub, color, json.dumps(links, ensure_ascii=False), now),
+                )
+        return {"account_ids": account_ids}
+
+    def generate_autopilot_pack(
+        self,
+        actor: ActorContext,
+        *,
+        social_account_id: str,
+        days: int = 7,
+        custom_topic: str = "",
+    ) -> dict:
+        if actor.role not in ("owner", "editor", "approver"):
+            raise PermissionError("Otonom içerik üretimi için yetkiniz yok.")
+        count = max(1, min(int(days), 7))
+        with self.db.connect() as conn:
+            acc = conn.execute(
+                "SELECT id, platform, handle FROM social_accounts WHERE id=? AND workspace_id=?",
+                (social_account_id, actor.workspace_id),
+            ).fetchone()
+            if not acc:
+                raise PermissionError("Hedef sosyal hesap bu çalışma alanında bulunamadı.")
+        preset = get_brand_preset(acc["handle"])
+        slots = build_weekly_schedule_slots(days=count, slots=preset.get("default_slots"))
+        series = list(preset["series"])
+        created = []
+        for idx in range(count):
+            item = dict(series[idx % len(series)])
+            if custom_topic.strip() and idx == 0:
+                item["headline"] = custom_topic.strip()
+                item["kicker"] = f"{preset['brand_name'].upper()} · ÖZEL KONU"
+            jpg_bytes = render_instagram_card_jpeg(
+                brand_preset=preset,
+                kicker=item["kicker"],
+                headline=item["headline"],
+                bullets=item["bullets"],
+                cta_keyword=item.get("cta_keyword", ""),
+            )
+            media = self.upload_media(
+                actor,
+                filename=f"{acc['handle']}_gun_{idx + 1}_{int(time.time())}.jpg",
+                data=jpg_bytes,
+                attribution=f"SYNAX Social Studio Auto-Pilot ({preset['brand_name']})",
+            )
+            draft = self.create_draft(
+                actor,
+                social_account_id=social_account_id,
+                kind="photo",
+                caption=item["caption"],
+                scheduled_at_iso=slots[idx],
+                media_asset_ids=[media["id"]],
+                title=f"[Oto-Plan Gün {idx + 1}] {item['headline'][:70]}",
+                platform_metadata={"note": f"Auto-Pilot ({preset['brand_name']}) · ManyChat Tetikleyici: {item.get('cta_keyword', '-')}"},
+            )
+            created.append({
+                "day": idx + 1,
+                "headline": item["headline"],
+                "scheduled_at_iso": slots[idx],
+                "media_id": media["id"],
+                "scheduled_publication_id": draft["scheduled_publication_id"],
+                "content_sha256": draft["content_sha256"],
+            })
+        return {"brand": preset["brand_name"], "handle": acc["handle"], "created_count": len(created), "items": created}
+
+    def approve_all_drafts(self, actor: ActorContext, *, social_account_id: str = "") -> dict:
+        if actor.role not in ("owner", "approver"):
+            raise PermissionError("Toplu onay yalnızca sahip/onaylayıcı yetkisindedir.")
+        with self.db.connect() as conn:
+            if social_account_id:
+                rows = conn.execute(
+                    """SELECT sp.id, pv.content_sha256
+                       FROM scheduled_publications sp
+                       JOIN post_variants pv ON pv.id = sp.post_variant_id
+                       WHERE sp.workspace_id=? AND sp.social_account_id=? AND sp.state IN ('draft','awaiting_approval')""",
+                    (actor.workspace_id, social_account_id),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """SELECT sp.id, pv.content_sha256
+                       FROM scheduled_publications sp
+                       JOIN post_variants pv ON pv.id = sp.post_variant_id
+                       WHERE sp.workspace_id=? AND sp.state IN ('draft','awaiting_approval')""",
+                    (actor.workspace_id,),
+                ).fetchall()
+        approved, failed = 0, []
+        for r in rows:
+            try:
+                self.approve_publication(
+                    actor,
+                    scheduled_publication_id=r["id"],
+                    expected_content_sha256=r["content_sha256"],
+                    note="Auto-Pilot toplu onay",
+                )
+                approved += 1
+            except Exception as exc:
+                failed.append({"id": r["id"], "error": str(exc)})
+        return {"approved_count": approved, "failed": failed}
+
+    # ── ManyChat Automation Rules & Simulator ───────────────────────────────
+    def list_automations(self, actor: ActorContext) -> dict:
+        with self.db.connect() as conn:
+            rules = conn.execute(
+                """SELECT ar.*, sa.handle, sa.platform
+                   FROM automation_rules ar
+                   JOIN social_accounts sa ON sa.id = ar.social_account_id
+                   WHERE ar.workspace_id=? ORDER BY ar.created_at DESC""",
+                (actor.workspace_id,),
+            ).fetchall()
+            logs = conn.execute(
+                """SELECT al.*, sa.handle
+                   FROM automation_logs al
+                   LEFT JOIN social_accounts sa ON sa.id = al.social_account_id
+                   WHERE al.workspace_id=? ORDER BY al.id DESC LIMIT 30""",
+                (actor.workspace_id,),
+            ).fetchall()
+        parsed_rules = []
+        for r in rules:
+            d = dict(r)
+            d["keywords"] = json.loads(d.pop("keywords_json", "[]") or "[]")
+            parsed_rules.append(d)
+        return {
+            "rules": parsed_rules,
+            "logs": [dict(l) for l in logs],
+            "webhook_url": f"{self.public_base_url}/api/v1/webhooks/meta",
+        }
+
+    def create_automation_rule(
+        self,
+        actor: ActorContext,
+        *,
+        social_account_id: str,
+        name: str,
+        keywords: list[str],
+        dm_message_text: str,
+        public_reply_text: str = "",
+        dm_cta_label: str = "",
+        dm_cta_url: str = "",
+        trigger_type: str = "comment_keyword",
+        match_mode: str = "contains",
+    ) -> dict:
+        if actor.role not in ("owner", "approver", "editor"):
+            raise PermissionError("Otomasyon kuralı oluşturma yetkiniz yok.")
+        clean_kws = [str(k).strip() for k in keywords if str(k).strip()]
+        if match_mode != "any" and not clean_kws:
+            raise ValueError("En az bir tetikleyici anahtar kelime girin (örn: EKG, YDUS, SERUM).")
+        if not dm_message_text.strip():
+            raise ValueError("Otomatik DM metni boş olamaz.")
+        now = time.time()
+        rid = str(uuid.uuid4())
+        with self.db.connect() as conn:
+            acc = conn.execute(
+                "SELECT id FROM social_accounts WHERE id=? AND workspace_id=?",
+                (social_account_id, actor.workspace_id),
+            ).fetchone()
+            if not acc:
+                raise PermissionError("Hesap bu çalışma alanında bulunamadı.")
+            conn.execute(
+                """INSERT INTO automation_rules
+                   (id,workspace_id,social_account_id,name,trigger_type,keywords_json,match_mode,public_reply_text,dm_message_text,dm_cta_label,dm_cta_url,is_active,created_at,updated_at)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (rid, actor.workspace_id, social_account_id, name.strip() or "Yeni Yorum→DM Akışı",
+                 trigger_type, json.dumps(clean_kws, ensure_ascii=False), match_mode,
+                 public_reply_text.strip(), dm_message_text.strip(), dm_cta_label.strip(), dm_cta_url.strip(), 1, now, now),
+            )
+            self._audit(conn, actor.workspace_id, actor.actor_type, actor.user_id, "automation_rule", rid,
+                        "automation_rule_created", {"keywords": clean_kws, "trigger_type": trigger_type})
+        return {"id": rid, "is_active": True, "keywords": clean_kws}
+
+    def toggle_automation_rule(self, actor: ActorContext, *, rule_id: str, is_active: bool) -> dict:
+        now = time.time()
+        with self.db.connect() as conn:
+            cur = conn.execute(
+                "UPDATE automation_rules SET is_active=?, updated_at=? WHERE id=? AND workspace_id=?",
+                (1 if is_active else 0, now, rule_id, actor.workspace_id),
+            )
+            if cur.rowcount == 0:
+                raise ValueError("Otomasyon kuralı bulunamadı.")
+        return {"id": rule_id, "is_active": bool(is_active)}
+
+    def delete_automation_rule(self, actor: ActorContext, *, rule_id: str) -> dict:
+        with self.db.connect() as conn:
+            cur = conn.execute("DELETE FROM automation_rules WHERE id=? AND workspace_id=?", (rule_id, actor.workspace_id))
+            if cur.rowcount == 0:
+                raise ValueError("Otomasyon kuralı bulunamadı.")
+        return {"deleted": True, "id": rule_id}
+
+    def simulate_automation(
+        self,
+        actor: ActorContext,
+        *,
+        social_account_id: str,
+        incoming_text: str,
+        sender_handle: str = "ornek_takipci",
+        comment_id: str = "",
+        live_dispatch: bool = False,
+    ) -> dict:
+        now = time.time()
+        with self.db.connect() as conn:
+            rules = conn.execute(
+                "SELECT * FROM automation_rules WHERE workspace_id=? AND social_account_id=? AND is_active=1 ORDER BY created_at ASC",
+                (actor.workspace_id, social_account_id),
+            ).fetchall()
+            matched_rule = None
+            matched_kw = None
+            for r in rules:
+                kws = json.loads(r["keywords_json"] or "[]")
+                m = match_keyword(incoming_text, kws, r["match_mode"])
+                if m is not None:
+                    matched_rule = dict(r)
+                    matched_kw = m
+                    break
+            if not matched_rule:
+                return {"matched": False, "message": "Bu metinle eşleşen aktif kural bulunamadı."}
+
+            dm_full = compose_dm_payload(matched_rule["dm_message_text"], matched_rule["dm_cta_label"], matched_rule["dm_cta_url"])
+            status = "simulated"
+            dispatch_res: dict[str, Any] = {}
+            if live_dispatch and comment_id:
+                oc = conn.execute(
+                    "SELECT graph_host, access_token_enc FROM oauth_connections WHERE social_account_id=? AND revoked_at IS NULL AND health_status='healthy' ORDER BY created_at DESC LIMIT 1",
+                    (social_account_id,),
+                ).fetchone()
+                if oc:
+                    tok = decrypt_secret(oc["access_token_enc"], self.master_key, aad=f"{actor.workspace_id}:{social_account_id}")
+                    dispatch_res = send_instagram_private_reply(
+                        graph_host=oc["graph_host"],
+                        access_token=tok,
+                        comment_id=comment_id,
+                        dm_text=dm_full,
+                        public_reply=matched_rule["public_reply_text"],
+                    )
+                    status = "sent_live" if "dm" in dispatch_res else "live_error"
+
+            conn.execute(
+                "UPDATE automation_rules SET trigger_count = trigger_count + 1, last_triggered_at=? WHERE id=?",
+                (now, matched_rule["id"]),
+            )
+            conn.execute(
+                """INSERT INTO automation_logs
+                   (workspace_id,rule_id,social_account_id,trigger_type,sender_handle,incoming_text,matched_keyword,action_status,detail_json,created_at)
+                   VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                (actor.workspace_id, matched_rule["id"], social_account_id, matched_rule["trigger_type"],
+                 sender_handle, incoming_text[:280], matched_kw, status, json.dumps(dispatch_res, ensure_ascii=False), now),
+            )
+        return {
+            "matched": True,
+            "rule_name": matched_rule["name"],
+            "matched_keyword": matched_kw,
+            "public_reply": matched_rule["public_reply_text"],
+            "dm_message": dm_full,
+            "status": status,
+            "dispatch": dispatch_res,
+        }
+
+    def get_public_bio_page(self, handle: str) -> dict | None:
+        clean = handle.strip().lstrip("@").lower()
+        with self.db.connect() as conn:
+            row = conn.execute("SELECT * FROM bio_links WHERE lower(handle)=? LIMIT 1", (clean,)).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        d["links"] = json.loads(d.pop("links_json", "[]") or "[]")
+        return d
+
+    def list_bio_links(self, actor: ActorContext) -> list[dict]:
+        with self.db.connect() as conn:
+            rows = conn.execute("SELECT * FROM bio_links WHERE workspace_id=? ORDER BY handle", (actor.workspace_id,)).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["links"] = json.loads(d.pop("links_json", "[]") or "[]")
+            d["public_url"] = f"{self.public_base_url}/u/{d['handle']}"
+            out.append(d)
+        return out

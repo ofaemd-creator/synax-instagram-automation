@@ -44,6 +44,8 @@
         <span>Bağımsız Çoklu Kanal Yönetimi</span>
       </div>
       <button class="nav-btn active" data-tab="overview" onclick="switchTab('overview')">📊 Genel Bakış</button>
+      <button class="nav-btn" data-tab="autopilot" onclick="switchTab('autopilot')">🤖 Otonom İçerik <span class="nav-badge">Auto</span></button>
+      <button class="nav-btn" data-tab="manychat" onclick="switchTab('manychat')">💬 DM &amp; Yorum <span class="nav-badge" id="badgeAuto">0</span></button>
       <button class="nav-btn" data-tab="connections" onclick="switchTab('connections')">🔌 Hesap Bağlantıları <span class="nav-badge" id="badgeConnected">0</span></button>
       <button class="nav-btn" data-tab="composer" onclick="switchTab('composer')">✍️ İçerik Stüdyosu</button>
       <button class="nav-btn" data-tab="queue" onclick="switchTab('queue')">📅 Takvim &amp; Kuyruk <span class="nav-badge" id="badgeQueue">0</span></button>
@@ -66,8 +68,10 @@
             <div class="muted">Buffer / Metricool bağımsız kendi yayın motorunuz · Resmi OAuth 2.0 &amp; Fencing-Token Kuyruk</div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn-sec" onclick="switchTab('autopilot')">🤖 7 Günlük Oto-Plan</button>
+            <button class="btn-sec" onclick="switchTab('manychat')">💬 DM Otomasyonu</button>
             <button class="btn-sec" onclick="switchTab('connections')">🔌 Hesap Bağla</button>
-            <button class="btn-primary" onclick="switchTab('composer')">+ Yeni Gönderi Oluştur</button>
+            <button class="btn-primary" onclick="switchTab('composer')">+ Yeni Gönderi</button>
           </div>
         </div>
 
@@ -87,6 +91,131 @@
             <button class="btn-sec btn-sm" onclick="switchTab('queue')">Takvime Git →</button>
           </h2>
           <div id="overviewUpcoming" class="muted">Yükleniyor…</div>
+        </div>
+      </section>
+
+      <!-- TAB: AUTOPILOT (METRICOOL GRADE) -->
+      <section id="tab-autopilot" class="tab-panel hidden">
+        <div class="page-head">
+          <div>
+            <h1>🤖 Otonom İçerik Fabrikası (Auto-Pilot)</h1>
+            <div class="muted"><strong>@acilyandal</strong> ve <strong>@acilsariseron</strong> için tek tıkla 1080×1080 markalı Instagram görselleri + Türkçe metinler + en iyi İstanbul yayın saatleri + ManyChat CTA'ları üretin.</div>
+          </div>
+          <button class="btn-primary" onclick="approveAllDrafts()">✅ Tüm Taslakları Onayla &amp; Zamanla</button>
+        </div>
+
+        <div class="card">
+          <h2>⚡ Hızlı 7 Günlük Instagram Paketi Üret</h2>
+          <div class="form-row">
+            <div class="field">
+              <label for="apAccount">Hedef Marka / Instagram Hesabı</label>
+              <select id="apAccount"></select>
+            </div>
+            <div class="field">
+              <label for="apDays">Kaç Günlük Gönderi Üretilsin?</label>
+              <select id="apDays">
+                <option value="7">7 Günlük Tam Haftalık Plan (7 Görsel + 7 Metin)</option>
+                <option value="3">3 Günlük Hızlı Paket</option>
+                <option value="1">1 Günlük Tek Gönderi</option>
+              </select>
+            </div>
+          </div>
+          <div class="field">
+            <label for="apTopic">Özel Konu Başlığı (opsiyonel — boş bırakırsanız markanın hazır serisinden üretilir)</label>
+            <input id="apTopic" type="text" placeholder="Örn: Acilde Anafilaksi İlk 3 Dakika veya Sarı Serum Neden Riskli?" />
+          </div>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+            <button class="btn-primary" id="apGenBtn" onclick="runAutopilot()">⚡ Otomatik İçerik + Görsel Üret</button>
+            <span class="muted">Üretilen görseller 1080×1080, filigransız, doğrudan Medya Kasası ve Takvime eklenir.</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>🔗 Bio SmartLinks Sayfaları (Metricool SmartLinks)</h2>
+          <div id="bioLinksList" class="connected-list muted">Yükleniyor…</div>
+        </div>
+      </section>
+
+      <!-- TAB: MANYCHAT COMMENT-TO-DM AUTOMATION -->
+      <section id="tab-manychat" class="tab-panel hidden">
+        <div class="page-head">
+          <div>
+            <h1>💬 Yorum &amp; DM Otomasyonu (ManyChat Motoru)</h1>
+            <div class="muted">Takipçiniz gönderinize anahtar kelime (örn: <strong>EKG</strong>, <strong>YDUS</strong>, <strong>SERUM</strong>, <strong>LINK</strong>) yazdığında otomatik yanıt + özel DM + bağlantı gönderin.</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>🔗 Meta Instagram Webhook Bağlantı Bilgileri</h2>
+          <div class="form-row">
+            <div class="field" style="margin-bottom:0;">
+              <label>Callback URL (Meta Developer → Webhooks)</label>
+              <code class="copyable" id="mcWebhookUrl">https://social.synaxcode.com/api/v1/webhooks/meta</code>
+            </div>
+            <div class="field" style="margin-bottom:0;">
+              <label>Verify Token (Doğrulama Anahtarı)</label>
+              <code class="copyable" id="mcVerifyToken">…</code>
+            </div>
+          </div>
+        </div>
+
+        <div class="composer-grid">
+          <div class="card">
+            <h2>+ Yeni Yorum → DM Akışı Oluştur</h2>
+            <div class="form-row">
+              <div class="field">
+                <label for="mcAccount">Hesap</label>
+                <select id="mcAccount"></select>
+              </div>
+              <div class="field">
+                <label for="mcName">Akış Adı</label>
+                <input id="mcName" type="text" placeholder="Örn: EKG Kartı Otomatik DM" />
+              </div>
+            </div>
+            <div class="field">
+              <label for="mcKeywords">Tetikleyici Kelimeler (virgülle ayırın)</label>
+              <input id="mcKeywords" type="text" placeholder="EKG, KILAVUZ, PDF, SERUM" />
+            </div>
+            <div class="field">
+              <label for="mcPubReply">Yoruma Herkese Açık Yanıt (opsiyonel)</label>
+              <input id="mcPubReply" type="text" placeholder="DM kutunuza gönderdik! 📩" />
+            </div>
+            <div class="field">
+              <label for="mcDmText">Özel DM Mesajı</label>
+              <textarea id="mcDmText" style="min-height:76px;" placeholder="Merhaba! İstediğiniz rehber ve bağlantı aşağıda:"></textarea>
+            </div>
+            <div class="form-row">
+              <div class="field">
+                <label for="mcCtaLabel">Bağlantı Etiketi</label>
+                <input id="mcCtaLabel" type="text" placeholder="AcilYanDal Rehberi" />
+              </div>
+              <div class="field">
+                <label for="mcCtaUrl">Hedef URL</label>
+                <input id="mcCtaUrl" type="url" placeholder="https://acilyandal.com" />
+              </div>
+            </div>
+            <button class="btn-primary" onclick="createAutomation()">✓ Akışı Kaydet ve Aktive Et</button>
+          </div>
+
+          <div class="card">
+            <h2>🧪 Canlı Yorum → DM Simülatörü</h2>
+            <p class="muted" style="margin-top:0;">Kurallarınızın gerçek bir takipçi yorumuna nasıl tepki vereceğini anında test edin.</p>
+            <div class="field">
+              <label for="simAccount">Test Edilecek Hesap</label>
+              <select id="simAccount"></select>
+            </div>
+            <div class="field">
+              <label for="simText">Örnek Takipçi Yorumu</label>
+              <input id="simText" type="text" placeholder="Örn: Hocam EKG özetini alabilir miyim?" />
+            </div>
+            <button class="btn-primary" onclick="runAutomationSim()">▶ Yorumu Simüle Et</button>
+            <div id="simResult" style="margin-top:12px;"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Aktif Yorum → DM Akışları</h2>
+          <div id="mcRulesList" class="muted">Yükleniyor…</div>
         </div>
       </section>
 
