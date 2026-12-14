@@ -763,24 +763,25 @@ class SocialStudioApp:
         }
 
     # ── multi-platform OAuth hub, media vault & analytics ───────────────────
-    def _resolve_platform_credentials(self, workspace_id: str, platform: str) -> tuple[str, str, str]:
+    def _resolve_platform_credentials(self, workspace_id: str, platform: str) -> tuple[str, str, str, dict]:
         spec = PLATFORMS.get(platform)
         if not spec:
             raise ValueError(f"Desteklenmeyen platform: {platform}")
         default_redirect = f"{self.public_base_url}/api/v1/oauth/{platform}/callback"
         with self.db.connect() as conn:
             row = conn.execute(
-                "SELECT client_id, client_secret_enc, redirect_uri FROM platform_app_configs WHERE workspace_id=? AND platform=?",
+                "SELECT client_id, client_secret_enc, redirect_uri, extra_json FROM platform_app_configs WHERE workspace_id=? AND platform=?",
                 (workspace_id, platform),
             ).fetchone()
         if row and row["client_id"]:
             secret = ""
             if row["client_secret_enc"]:
                 secret = decrypt_secret(row["client_secret_enc"], self.master_key, aad=f"{workspace_id}:platform_app:{platform}")
-            return row["client_id"], secret, (row["redirect_uri"] or default_redirect)
+            extra = json.loads(row["extra_json"] or "{}")
+            return row["client_id"], secret, (row["redirect_uri"] or default_redirect), extra
         env_id = os.environ.get(spec.env_id_key, "").strip()
         env_secret = os.environ.get(spec.env_secret_key, "").strip()
-        return env_id, env_secret, default_redirect
+        return env_id, env_secret, default_redirect, {}
 
     def list_platforms_with_status(self, actor: ActorContext) -> list[dict]:
         accounts = self.list_accounts(actor)
@@ -967,7 +968,7 @@ class SocialStudioApp:
         spec = PLATFORMS.get(platform)
         if not spec:
             raise ValueError(f"Desteklenmeyen platform: {platform}")
-        client_id, _secret, redirect_uri = self._resolve_platform_credentials(actor.workspace_id, platform)
+        client_id, _secret, redirect_uri, extra = self._resolve_platform_credentials(actor.workspace_id, platform)
         if not client_id:
             raise ValueError(
                 f"{spec.name} için OAuth Uygulama ID'si (Client ID) henüz girilmedi. "
@@ -975,6 +976,7 @@ class SocialStudioApp:
             )
         state = secrets.token_urlsafe(24)
         verifier, challenge = generate_pkce_pair() if spec.uses_pkce else ("", "")
+        flow_name = "unified_login" if (platform == "instagram" and extra.get("config_id")) else spec.default_login_flow
         now = time.time()
         with self.db.connect() as conn:
             conn.execute("DELETE FROM oauth_states WHERE expires_at < ?", (now,))
@@ -982,9 +984,9 @@ class SocialStudioApp:
                 """INSERT INTO oauth_states
                    (state,workspace_id,platform,login_flow,handle_hint,pkce_verifier,expires_at,created_at)
                    VALUES(?,?,?,?,?,?,?,?)""",
-                (state, actor.workspace_id, platform, spec.default_login_flow, handle_hint.strip().lstrip("@"), verifier, now + 600, now),
+                (state, actor.workspace_id, platform, flow_name, handle_hint.strip().lstrip("@"), verifier, now + 600, now),
             )
-        url = build_authorize_url(spec, client_id=client_id, redirect_uri=redirect_uri, state=state, pkce_challenge=challenge)
+        url = build_authorize_url(spec, client_id=client_id, redirect_uri=redirect_uri, state=state, pkce_challenge=challenge, extra=extra)
         return {"platform": platform, "authorize_url": url, "redirect_uri": redirect_uri}
 
     def complete_oauth_callback(self, actor: ActorContext, *, platform: str, code: str, state: str) -> dict:
@@ -1000,7 +1002,7 @@ class SocialStudioApp:
             if not st or st["expires_at"] < now:
                 raise ValueError("OAuth oturum durumu (state) geçersiz veya süresi dolmuş. Lütfen tekrar bağlanın.")
             conn.execute("DELETE FROM oauth_states WHERE state=?", (state,))
-        client_id, client_secret, redirect_uri = self._resolve_platform_credentials(actor.workspace_id, platform)
+        client_id, client_secret, redirect_uri, extra = self._resolve_platform_credentials(actor.workspace_id, platform)
         token_data = exchange_oauth_code(
             spec,
             client_id=client_id,
@@ -1008,6 +1010,7 @@ class SocialStudioApp:
             code=code,
             redirect_uri=redirect_uri,
             pkce_verifier=st["pkce_verifier"],
+            extra=extra,
         )
         access_token = str(token_data.get("access_token") or token_data.get("data", {}).get("access_token") or "")
         refresh_token = str(token_data.get("refresh_token") or token_data.get("data", {}).get("refresh_token") or "")

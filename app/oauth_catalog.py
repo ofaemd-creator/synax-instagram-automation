@@ -180,7 +180,21 @@ def build_authorize_url(
     redirect_uri: str,
     state: str,
     pkce_challenge: str = "",
+    extra: dict[str, Any] | None = None,
 ) -> str:
+    extra = extra or {}
+    if spec.id == "instagram" and extra.get("config_id"):
+        params = {
+            "client_id": client_id,
+            "config_id": str(extra["config_id"]),
+            "display": "popup",
+            "override_default_response_type": "true",
+            "redirect_uri": redirect_uri,
+            "response_type": "code",
+            "state": state,
+        }
+        return f"https://www.facebook.com/dialog/oauth?{urllib.parse.urlencode(params)}"
+
     if spec.id == "tiktok":
         params = {
             "client_key": client_id,
@@ -219,8 +233,11 @@ def exchange_oauth_code(
     code: str,
     redirect_uri: str,
     pkce_verifier: str = "",
+    extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Exchange authorization code for an access token at the official provider token endpoint."""
+    extra = extra or {}
+    token_url = "https://graph.facebook.com/v23.0/oauth/access_token" if (spec.id == "instagram" and extra.get("config_id")) else spec.token_url
     if spec.id == "tiktok":
         payload = {
             "client_key": client_id,
@@ -253,7 +270,7 @@ def exchange_oauth_code(
         payload.pop("client_secret", None)
 
     data = urllib.parse.urlencode(payload).encode("utf-8")
-    req = urllib.request.Request(spec.token_url, data=data, headers=headers, method="POST")
+    req = urllib.request.Request(token_url, data=data, headers=headers, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=20) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
