@@ -32,6 +32,8 @@ from app.oauth_catalog import (
     PLATFORMS,
     build_authorize_url,
     catalog_public_dict,
+    discover_meta_accounts,
+    exchange_meta_long_lived_token,
     exchange_oauth_code,
     generate_pkce_pair,
 )
@@ -1060,6 +1062,34 @@ class SocialStudioApp:
             if expires_in is not None and expires_in <= 0:
                 raise ValueError("Meta erişim anahtarının süresi dolmuş.")
             connection_metadata = {"client_business_id": profile["client_business_id"], "config_id": str(extra["config_id"])}
+        elif platform in ("instagram", "facebook"):
+            access_token, expires_in = exchange_meta_long_lived_token(client_id, client_secret, access_token)
+            discovered = discover_meta_accounts(access_token)
+            connected_list = []
+            for ig in discovered.get("instagram") or []:
+                connected_list.append(self.connect_platform_account(
+                    actor,
+                    platform="instagram",
+                    handle=ig["handle"],
+                    display_name=ig["display_name"],
+                    external_account_id=ig["id"],
+                    access_token=ig["token"],
+                    login_flow="facebook_login",
+                    expires_in_sec=expires_in,
+                ))
+            for fb in discovered.get("facebook") or []:
+                connected_list.append(self.connect_platform_account(
+                    actor,
+                    platform="facebook",
+                    handle=fb["handle"],
+                    display_name=fb["display_name"],
+                    external_account_id=fb["id"],
+                    access_token=fb["token"],
+                    login_flow="facebook_login",
+                    expires_in_sec=expires_in,
+                ))
+            if connected_list:
+                return {"connected_count": len(connected_list), "accounts": connected_list}
         return self.connect_platform_account(
             actor,
             platform=platform,

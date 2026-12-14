@@ -40,16 +40,18 @@ PLATFORMS: dict[str, PlatformSpec] = {
         name="Instagram",
         tagline="Profesyonel (Business / Creator) hesaplar için resmi Meta Graph API",
         color="#E1306C",
-        default_login_flow="instagram_login",
+        default_login_flow="facebook_login",
         default_provider="meta_instagram",
-        graph_host="graph.instagram.com",
-        authorize_url="https://www.instagram.com/oauth/authorize",
-        token_url="https://api.instagram.com/oauth/access_token",
+        graph_host="graph.facebook.com",
+        authorize_url="https://www.facebook.com/v23.0/dialog/oauth",
+        token_url="https://graph.facebook.com/v23.0/oauth/access_token",
         default_scopes=(
-            "instagram_business_basic",
-            "instagram_business_content_publish",
-            "instagram_business_manage_insights",
-            "instagram_business_manage_comments",
+            "instagram_basic",
+            "instagram_content_publish",
+            "instagram_manage_comments",
+            "instagram_manage_messages",
+            "pages_show_list",
+            "pages_read_engagement",
         ),
         supported_kinds=("photo", "carousel", "reel", "story"),
         capabilities=("Fotoğraf", "Carousel", "Reels", "Hikaye", "Analitik"),
@@ -189,6 +191,7 @@ def build_authorize_url(
             "config_id": str(extra["config_id"]),
             "display": "popup",
             "override_default_response_type": "true",
+            "prompt": "login",
             "redirect_uri": redirect_uri,
             "response_type": "code",
             "state": state,
@@ -280,6 +283,65 @@ def exchange_oauth_code(
         raise RuntimeError(f"OAuth token değişimi reddedildi (HTTP {exc.code}): {body[:260]}") from exc
     except Exception as exc:
         raise RuntimeError(f"OAuth sağlayıcı bağlantı hatası: {exc}") from exc
+
+
+def exchange_meta_long_lived_token(client_id: str, client_secret: str, short_token: str) -> tuple[str, int]:
+    """Upgrade a short-lived Meta OAuth token to a 60-day long-lived token (best-effort)."""
+    if not client_id or not client_secret or not short_token:
+        return short_token, 5184000
+    qs = urllib.parse.urlencode({
+        "grant_type": "fb_exchange_token",
+        "client_id": client_id,
+        "client_secret": client_secret,
+        "fb_exchange_token": short_token,
+    })
+    req = urllib.request.Request(
+        f"https://graph.facebook.com/v23.0/oauth/access_token?{qs}",
+        headers={"Accept": "application/json", "User-Agent": "SYNAX-Social-Studio/3.0"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            d = json.loads(r.read().decode("utf-8", errors="replace"))
+            if d.get("access_token"):
+                return str(d["access_token"]), int(d.get("expires_in") or 5184000)
+    except Exception:
+        pass
+    return short_token, 5184000
+
+
+def discover_meta_accounts(access_token: str) -> dict[str, list[dict[str, str]]]:
+    """Discover all Facebook Pages and linked Instagram Business Accounts accessible to this token."""
+    qs = urllib.parse.urlencode({
+        "fields": "id,name,access_token,instagram_business_account{id,username,name}",
+        "limit": "50",
+        "access_token": access_token,
+    })
+    req = urllib.request.Request(
+        f"https://graph.facebook.com/v23.0/me/accounts?{qs}",
+        headers={"Accept": "application/json", "User-Agent": "SYNAX-Social-Studio/3.0"},
+    )
+    ig_accounts: list[dict[str, str]] = []
+    fb_pages: list[dict[str, str]] = []
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            d = json.loads(r.read().decode("utf-8", errors="replace"))
+        for page in d.get("data") or []:
+            pid = str(page.get("id") or "")
+            pname = str(page.get("name") or "")
+            ptok = str(page.get("access_token") or access_token)
+            if pid:
+                fb_pages.append({"id": pid, "handle": pname.replace(" ", "").lower() or pid, "display_name": pname, "token": ptok})
+            ig = page.get("instagram_business_account") or {}
+            if ig.get("id"):
+                ig_accounts.append({
+                    "id": str(ig["id"]),
+                    "handle": str(ig.get("username") or ig["id"]),
+                    "display_name": str(ig.get("name") or ig.get("username") or pname),
+                    "token": access_token,
+                })
+    except Exception:
+        pass
+    return {"instagram": ig_accounts, "facebook": fb_pages}
 
 
 def catalog_public_dict() -> list[dict[str, Any]]:
